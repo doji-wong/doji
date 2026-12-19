@@ -48,7 +48,7 @@ class Computer:
 
     def __init__(self) -> None:
         self.notes = window("notes-1", NOTES, "Shopping list", 0, 0, 800, 800)
-        self.bank = window("bank-1", BANK, "SECRET balance 1234", 800, 0, 800, 800, focusHistoryID=1)
+        self.bank = window("bank-1", BANK, "SECRET balance 12,34", 800, 0, 800, 800, focusHistoryID=1)
         self.focused = self.notes
         self.menu = False
         self.alone_works = True
@@ -177,7 +177,7 @@ class SeeingTests(Base):
                 except urllib.error.HTTPError as exc:
                     said = exc.read().decode()
                 with self.subTest(route=route, body=body, focused=focused["class"]):
-                    for word in ("balance", "1234", "copied", "com.bank\"", "com.bank:"):
+                    for word in ("balance", "12,34", "copied", "com.bank\"", "com.bank:"):
                         self.assertNotIn(word, said)
         for picture in (self.dir / "shots").glob("*.jpg"):
             self.assertNotIn("red", self.colors(str(picture)), picture.name)

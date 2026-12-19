@@ -36,6 +36,7 @@ class FakeMacApp:
         self.element: dict[str, Any] = {}
         self.focused: dict[str, Any] = {}
         self.playing = False
+        self.corrects = False  # the caret is in a text area of a Mac app
         self.at = {"x": 10.0, "y": 10.0}
         self.done: list[dict[str, Any]] = []
         self.line = AppLine(theirs)
@@ -97,6 +98,8 @@ class FakeMacApp:
             next(w for w in self.windows if int(w["address"], 16) == a["window"]).update(at=[a["x"], a["y"]], size=[a["width"], a["height"]])
         if what == "move":
             self.at = {"x": a["x"], "y": a["y"]}
+        if what == "insert":
+            return {"ok": self.corrects}
         if what == "tree":
             return {"nodes": self.nodes, "cut": False}
         if what == "selected":

@@ -29,9 +29,14 @@ Everything is in the first public version, but it is built in stages and each on
 2. **It is a Mac app.** The dog, the pill, the card, the hotkeys, the menu bar. *Built (`mac/`) and running; the user has to say
    whether it looks and feels right.* Control+Option+A asks, Control+Option+Escape stops. The two permissions for the screen are
    asked for in stage 3, when Doji can use them.
-3. **It sees and acts.** Windows, pictures, clicks, typing, Stop, the user's hands, the guard's questions, private mode.
+3. **It sees and acts.** Windows, pictures, clicks, typing, Stop, the user's hands, the guard's questions, private mode. *Tried in
+   TextEdit: windows, pictures, elements, typing, shortcuts, the clipboard, clicks, scrolling. Still to try: Stop and the user's
+   hands, the arrow and the outline, "ask about this", private mode, a whole job by an agent.*
 4. **The rest.** Voice, the pointing guide, games, automations at login, sounds.
-5. **Others can install it.** Signed and checked by Apple, with an installer and updates.
+5. **Others can install it.** Free and open source, for Omarchy and macOS from one repository. On a Mac one command downloads
+   the source and builds Doji there, so no paid Apple account is needed and macOS doesn't warn about an app from elsewhere.
+   A ready-made download signed by Apple can come later. Updates build it again; the permissions must stay, with a signature
+   that another program can't copy. Port 4747 needs a key first, or any program could act through Doji's permissions.
 
 A stage is done when it was tried on the real Mac, not when it compiles.
 
@@ -44,11 +49,17 @@ A stage is done when it was tried on the real Mac, not when it compiles.
   user answers. Doji leaves them out, and no folder can hold up a job for more than a few seconds.
 - **Agents keep their sign-in in the keychain**, which a session over SSH can't open. Try agents through the app.
 - **New programs start slowly once.** macOS checks each one the first time, about a second, one after the other.
+- **The newer way to take pictures can hang** (ScreenCaptureKit asks the sound service, and that can be stuck). After 3 seconds Doji
+  takes the older way, and only asks the new one again once it has answered.
+- **macOS corrects what Doji types** ("umaga" became "usage"), so in text areas of Mac apps Doji puts each word in whole.
+- **A window that is still opening says yes to a move and stays.** Doji looks, and asks again.
+- **Limits.** Windows on other Spaces aren't listed, and no app can switch Spaces. An agent's own commands have Doji's permissions too
+  (`screencapture`, `osascript`); only its instructions keep it from them, so private mode is no wall there.
 - **The system's Python is too old** (3.9), so Doji brings its own.
 
 ## To check
 
-- [ ] Permissions stay after an update: macOS ties them to the app's signature, so development builds need a fixed one too.
+- [x] Permissions stay after an update: they did after building again, with the fixed signature rule in `mac/build.sh`.
 - [ ] The user's own mouse and Doji's can be told apart in an event tap.
 - [x] The agents' command-line programs are found (`mac/shell_path.py` asks the user's shell; to be tried from the Dock): an app started from the Dock doesn't have the terminal's PATH.
 - [ ] Screen Recording asks again from time to time on newer macOS versions. How often, and does a run survive it?

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 import unicodedata
@@ -92,6 +93,22 @@ class _Keys(_Device):
     """Like linux/virtual_keyboard.py."""
 
     def type(self, text: str, delay: float = 0.01, keep_going: Callable[[], bool] | None = None) -> int:
+        # macOS corrects words as they are typed ("umaga" became "usage"). Where that happens they are put in whole.
+        done = 0
+        for piece in re.findall(r"\s*\S+\s*", text) if len(text) > 1 else []:
+            if keep_going is not None and not keep_going():
+                return done
+            try:
+                put = self._line.ask("insert", text=piece).get("ok")
+            except AppError as exc:
+                raise self.unavailable(str(exc)) from exc
+            if not put:
+                break  # no such place
+            done += len(piece)
+            time.sleep(min(0.12, delay * len(piece)))
+        return done + self._keys(text[done:], delay, keep_going)
+
+    def _keys(self, text: str, delay: float, keep_going: Callable[[], bool] | None) -> int:
         done = 0
         for piece in letters(text):
             if keep_going is not None and not keep_going():

@@ -198,8 +198,14 @@ class HandTests(Base):
         self.assertTrue(self.hands.type_text("Magandang umaga 👩‍💻")[0])
         self.assertEqual(self.app.typed, "Magandang umaga 👩‍💻")
 
+    def test_words_go_in_whole_where_macos_would_correct_them(self) -> None:
+        self.app.corrects = True
+        self.assertTrue(self.hands.type_text("  Magandang umaga,  Ana ")[0])
+        self.assertEqual([d["text"] for d in self.app.did("insert")], ["  Magandang ", "umaga,  ", "Ana "])
+        self.assertEqual(self.app.typed, "")
+
     def test_stop_ends_typing_halfway(self) -> None:
-        left = iter([True] * 4)
+        left = iter([True] * 5)
         self.hands.keep_going = lambda: next(left, False)
         self.assertFalse(self.hands.type_text("a long sentence")[0])
         self.assertEqual(self.app.typed, "a lo")

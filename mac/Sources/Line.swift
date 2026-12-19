@@ -134,6 +134,7 @@ final class Desk: @unchecked Sendable {
             case "scroll": try hands.scroll(right: Int(a.number("right")), down: Int(a.number("down")))
             case "key": try hands.key(a.text("key"), a["with"] as? [String] ?? [])
             case "type": hands.type(a.text("text"))
+            case "insert": return ["ok": elements.insert(a.text("text"))]
             case "media": hands.media(a.text("key"))
             default: throw No("Doji's app doesn't know “\(what)”.")
             }

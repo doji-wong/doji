@@ -185,10 +185,24 @@ final class WindowList: @unchecked Sendable {
         let window = try sure(id)
         var at = box.origin, size = box.size
         guard let place = AXValueCreate(.cgPoint, &at), let wide = AXValueCreate(.cgSize, &size) else { return }
-        // The size first and last: a window near the edge may not grow before it has moved.
-        let sized = window.set(kAXSizeAttribute, wide), moved = window.set(kAXPositionAttribute, place)
-        window.set(kAXSizeAttribute, wide)
-        if !sized && !moved { throw No("This window can't be moved.") }
+        func here() -> CGRect {
+            var at = CGPoint.zero, size = CGSize.zero
+            if let value = window.get(kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() { AXValueGetValue(value as! AXValue, .cgPoint, &at) }
+            if let value = window.get(kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID() { AXValueGetValue(value as! AXValue, .cgSize, &size) }
+            return CGRect(origin: at, size: size)
+        }
+        func near(_ a: CGRect, _ b: CGRect) -> Bool { abs(a.minX - b.minX) < 2 && abs(a.minY - b.minY) < 2 && abs(a.width - b.width) < 2 && abs(a.height - b.height) < 2 }
+        // An app says yes and does nothing while its window is still opening, so look, and ask again.
+        let before = here()
+        for _ in 0..<5 {
+            // The size first and last: a window near the edge may not grow before it has moved.
+            window.set(kAXSizeAttribute, wide)
+            window.set(kAXPositionAttribute, place)
+            window.set(kAXSizeAttribute, wide)
+            usleep(60_000)
+            if near(here(), box) { return }
+        }
+        if near(here(), before) { throw No("This window can't be moved.") }
     }
 
     func close(_ id: CGWindowID) throws {
@@ -203,24 +217,60 @@ final class WindowList: @unchecked Sendable {
 
 /// Pictures of one window, or of a part of the screen with Doji's own pill left out.
 final class Camera: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stuck = false
+
     func take(_ a: [String: Any]) throws -> [String: Any] {
         let box = a.box, scale = a.number("scale"), id = a.id("window"), path = a.text("path")
         let wide = Int((box.width * scale).rounded()), high = Int((box.height * scale).rounded())
         guard wide > 0, high > 0, wide < 20000, high < 20000, !path.isEmpty else { throw No("That is no size for a picture.") }
-        let done = DispatchSemaphore(value: 0)
-        var result: Result<CGImage, Error> = .failure(No("macOS didn't give a picture in time."))
-        Task.detached {
-            let got: Result<CGImage, Error>
-            do { got = .success(try await id != 0 ? self.window(id, wide, high) : self.area(box, scale, wide, high)) } catch { got = .failure(error) }
-            result = got
-            done.signal()
-        }
-        guard done.wait(timeout: .now() + 8) == .success else { throw No("macOS didn't give a picture in time.") }
-        let image = try result.get()
+        let image = try asked(id, box, scale, wide, high) ?? Self.older(id, box, wide, high)
         guard let to = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.jpeg" as CFString, 1, nil) else { throw No("The picture can't be saved.") }
         CGImageDestinationAddImage(to, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         guard CGImageDestinationFinalize(to) else { throw No("The picture can't be saved.") }
         return ["ok": true, "width": image.width, "height": image.height]
+    }
+
+    /// Nothing when macOS doesn't answer. That happens when its sound service hangs, which it asks for the time. A question that
+    /// hangs keeps a thread for good, so there is never a second one.
+    private func asked(_ id: CGWindowID, _ box: CGRect, _ scale: Double, _ wide: Int, _ high: Int) throws -> CGImage? {
+        lock.lock()
+        let wait = !stuck
+        lock.unlock()
+        guard wait else { return nil }
+        let done = DispatchSemaphore(value: 0), answer = Answer()
+        Task.detached { [self] in
+            do { answer.result = .success(try await id != 0 ? window(id, wide, high) : area(box, scale, wide, high)) } catch { answer.result = .failure(error) }
+            lock.withLock { stuck = false }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 3) == .success else {
+            lock.lock()
+            if answer.result == nil { stuck = true }
+            lock.unlock()
+            return nil
+        }
+        return try answer.result?.get()
+    }
+    private final class Answer: @unchecked Sendable { var result: Result<CGImage, Error>? }
+
+    /// The way from before ScreenCaptureKit. Apple took it out of its tools but not out of macOS.
+    private static func older(_ id: CGWindowID, _ box: CGRect, _ wide: Int, _ high: Int) throws -> CGImage {
+        typealias Make = @convention(c) (CGRect, CFArray, UInt32) -> Unmanaged<CGImage>?
+        guard let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray") else { throw No("macOS didn't give a picture in time.") }
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let mine = Int(ProcessInfo.processInfo.processIdentifier)
+        let numbers = id != 0 ? [Int(id)] : all.filter { $0[kCGWindowOwnerPID as String] as? Int != mine }.compactMap { $0[kCGWindowNumber as String] as? Int }
+        var pointers = numbers.map { UnsafeRawPointer(bitPattern: $0) }
+        let boundsIgnoreFraming: UInt32 = 1
+        guard let list = CFArrayCreate(nil, &pointers, pointers.count, nil),
+              let image = unsafeBitCast(found, to: Make.self)(id != 0 ? .null : box, list, boundsIgnoreFraming)?.takeRetainedValue(),
+              let canvas = CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw No("macOS didn't give a picture.") }
+        canvas.interpolationQuality = .high
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: wide, height: high))
+        guard let made = canvas.makeImage() else { throw No("macOS didn't give a picture.") }
+        return made
     }
 
     private func how(_ wide: Int, _ high: Int) -> SCStreamConfiguration {

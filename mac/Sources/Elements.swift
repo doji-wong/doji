@@ -26,7 +26,7 @@ final class Elements: @unchecked Sendable {
         // Browsers and the apps made with them keep the page to themselves until someone who needs it says so.
         let pid = window.pid
         lock.lock()
-        let first = empty && woken.insert(pid).inserted
+        let first = empty && Self.fromABrowser(pid) && woken.insert(pid).inserted
         lock.unlock()
         if first {
             let app = AXUIElement.app(pid)
@@ -41,6 +41,28 @@ final class Elements: @unchecked Sendable {
         if order.count > 8 { listed[order.removeFirst()] = nil }
         lock.unlock()
         return ["nodes": nodes, "cut": cut]
+    }
+
+    private static func fromABrowser(_ pid: pid_t) -> Bool {
+        guard let place = NSRunningApplication(processIdentifier: pid)?.bundleURL?.appendingPathComponent("Contents/Frameworks") else { return false }
+        let parts = (try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? []
+        return parts.contains { $0.hasSuffix(" Framework.framework") || $0.contains("Chromium") }   // "Electron Framework", "Google Chrome Framework"
+    }
+
+    /// Puts words where the caret is, without macOS correcting them. Only where that surely works: the text areas of Mac apps,
+    /// which are also the ones that correct. False: type it with keys.
+    func insert(_ text: String) -> Bool {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, let element = AXUIElement.app(pid).element(kAXFocusedUIElementAttribute),
+              element.get(kAXRoleAttribute) as? String == "AXTextArea" else { return false }
+        var settable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
+        func caret() -> CFRange? {
+            var range = CFRange()
+            guard let value = element.get(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cfRange, &range) else { return nil }
+            return range
+        }
+        guard let before = caret(), element.set(kAXSelectedTextAttribute, text as CFString), let after = caret() else { return false }
+        return after.location == before.location + text.utf16.count
     }
 
     private func walk(_ window: AXUIElement, _ most: Int) -> ([[String: Any]], [AXUIElement], Bool, Bool) {

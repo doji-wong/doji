@@ -253,8 +253,22 @@ enum Clipboard {
 }
 
 enum Sound {
-    /// Is any app playing something? Nothing says which one.
+    private static let queue = DispatchQueue(label: "doji.sound")
+    private static let asking = DispatchSemaphore(value: 1)
+
+    /// Is any app playing something? Nothing says which one. macOS's sound service can hang, so there is a limit, and one question at a time.
     static var playing: Bool {
+        guard asking.wait(timeout: .now()) == .success else { return false }
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var on = false
+        queue.async {
+            on = asked
+            asking.signal()
+            done.signal()
+        }
+        return done.wait(timeout: .now() + 1) == .success && on
+    }
+    private static var asked: Bool {
         var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var what = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &what, 0, nil, &size, &device) == noErr else { return false }
