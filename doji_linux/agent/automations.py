@@ -1,4 +1,4 @@
-"""Automations: saved prompts that Doji runs on a schedule or when a Hyprland event happens.
+"""Automations: saved prompts that Doji runs on a schedule or when something happens on the desktop.
 
 An automation is a prompt plus a trigger. When the trigger fires, the engine sends the rendered
 prompt through the normal agent run (fast path, learned skills, Cowork), with two extra rules
@@ -13,8 +13,8 @@ Triggers:
   {"type": "every", "minutes": 30}
   {"type": "window_open", "match": "firefox"}       # matched against window class and title
   {"type": "file_added", "dir": "~/Downloads", "glob": "*.pdf"}   # new files only, once settled
-  {"type": "notification", "match": "slack", "field": "app" | "any"}   # desktop notifications
-  {"type": "idle", "minutes": 10}                   # once per idle stretch (idle state comes from the shell)
+  {"type": "notification", "match": "slack", "field": "app" | "any"}   # desktop notifications, not on a Mac
+  {"type": "idle", "minutes": 10}                   # once per idle stretch (the shell or the Mac app tells)
   {"type": "return", "minutes": 10}                 # when you come back after at least N minutes away
 
 Stored in ~/.config/doji/automations.json.
@@ -38,13 +38,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from ..branding import APP_NAME, automations_path
+from ..branding import APP_NAME, IS_MAC, automations_path
 
 TRIGGER_TYPES = frozenset({"schedule", "every", "window_open", "file_added", "notification", "idle", "return"})
 BUDGETS = frozenset({"local_only", "allow_llm"})
 NOTIFY_MODES = frozenset({"on_failure", "always", "never"})
 LOCAL_TIERS = frozenset({"instant", "learned"})
 NO_SUCH_AUTOMATION = "That automation isn't there any more."
+NO_NOTIFICATIONS = "macOS doesn't show one app the notifications of another, so Doji can't do things when one comes in."
+KEPT_PRIVATE = "Private mode is on, and this automation would show the agent something from another app."
 
 # A scheduled run missed by more than this (suspend, daemon down) is skipped, not run late.
 SCHEDULE_GRACE_SECONDS = 15 * 60
@@ -52,6 +54,7 @@ MIN_EVERY_MINUTES = 1
 TICK_SECONDS = 20.0
 BUSY_WAIT_LIMIT_SECONDS = 300.0
 FILE_SCAN_SECONDS = 5.0
+WINDOW_LOOK_SECONDS = 2.0
 # Input Doji itself sends (wtype, pointer glides) can end an idle stretch; a "back" report this soon
 # after an automation run is treated as Doji's own input, not the user returning.
 SYNTHETIC_INPUT_SECONDS = 10.0
@@ -71,6 +74,8 @@ _NAMED_DIRS = {
     "downloads": "~/Downloads", "download": "~/Downloads", "desktop": "~/Desktop", "documents": "~/Documents",
     "pictures": "~/Pictures", "screenshots": "~/Pictures/Screenshots", "videos": "~/Videos", "music": "~/Music", "home": "~",
 }
+# What can be in a prompt and comes out of an app's window or notification.
+_FROM_AN_APP = re.compile(r"\{(?:title|body|app|class)\}")
 
 _DAY_NAMES = {
     "mon": 0, "monday": 0, "tue": 1, "tues": 1, "tuesday": 1, "wed": 2, "wednesday": 2,
@@ -163,6 +168,23 @@ def parse_clock(value: str) -> tuple[int, int]:
     return hour, minute
 
 
+def _named_dir(name: str) -> str:
+    """The folder the user means, or what they wrote when it is no name."""
+    folder = _NAMED_DIRS.get(name.lower(), name)
+    if not IS_MAC:
+        return folder
+    if name.lower() == "videos":
+        return "~/Movies"
+    if name.lower() != "screenshots":
+        return folder
+    # Where macOS puts them: on the desktop, unless the user picked another place.
+    try:
+        said = subprocess.run(["/usr/bin/defaults", "read", "com.apple.screencapture", "location"], capture_output=True, text=True, timeout=5.0, check=False)
+        return said.stdout.strip() or "~/Desktop"
+    except (OSError, subprocess.SubprocessError):
+        return "~/Desktop"
+
+
 def normalize_trigger(trigger: Any) -> dict[str, Any]:
     if not isinstance(trigger, dict):
         raise AutomationError("trigger must be an object.")
@@ -200,7 +222,7 @@ def normalize_trigger(trigger: Any) -> dict[str, Any]:
         raw_dir = str(trigger.get("dir") or "").strip()
         if not raw_dir:
             raise AutomationError("A 'file_added' trigger needs a 'dir'.")
-        directory = os.path.normpath(os.path.expanduser(_NAMED_DIRS.get(raw_dir.lower(), raw_dir)))
+        directory = os.path.normpath(os.path.expanduser(_named_dir(raw_dir)))
         if not os.path.isabs(directory):
             raise AutomationError("A 'file_added' dir must be an absolute path or start with ~.")
         globs = ",".join(g.strip() for g in str(trigger.get("glob") or "*").split(",") if g.strip()) or "*"
@@ -512,6 +534,8 @@ class AutomationStore:
         if not prompt:
             raise AutomationError("An automation needs a prompt.")
         trigger = normalize_trigger(spec.get("trigger"))
+        if IS_MAC and trigger["type"] == "notification":
+            raise AutomationError(NO_NOTIFICATIONS)
         budget = str(spec.get("budget") or "local_only")
         if budget not in BUDGETS:
             raise AutomationError(f"budget must be one of: {', '.join(sorted(BUDGETS))}.")
@@ -623,7 +647,11 @@ class AutomationEngine:
         notifier: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.time,
         event_socket_path: Callable[[], Path | None] = hyprland_event_socket_path,
+        every_window: Callable[[], dict[str, Any]] | None = None,
+        shares: Callable[[str], bool] = lambda _app: True,
     ) -> None:
+        """`every_window`: the windows there are now, where nothing tells when one opens (mac/windows.py).
+        `shares`: may the agent know something from this app? Not in private mode, unless it is the app the user picked."""
         self.store = store
         self._runner = runner
         self._predict = tier_predictor
@@ -631,6 +659,10 @@ class AutomationEngine:
         self._notify = notifier or _default_notifier
         self._clock = clock
         self._event_socket_path = event_socket_path
+        self._every_window = every_window
+        self._shares = shares
+        self._newest = 0  # the highest number of a window when Doji began to look, 0 before that
+        self._opened: set[int] = set()
         self._run_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._recent: dict[str, deque[float]] = {}
@@ -661,7 +693,8 @@ class AutomationEngine:
         if self._threads:
             return
         self._stop.clear()
-        for target, name in ((self._worker_loop, "doji-automation-worker"), (self._tick_loop, "doji-automation-clock"), (self._hypr_loop, "doji-automation-hypr"), (self._files_loop, "doji-automation-files"), (self._notify_loop, "doji-automation-notify")):
+        windows = self._hypr_loop if self._every_window is None else self._windows_loop
+        for target, name in ((self._worker_loop, "doji-automation-worker"), (self._tick_loop, "doji-automation-clock"), (windows, "doji-automation-windows"), (self._files_loop, "doji-automation-files"), (self._notify_loop, "doji-automation-notify")):
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
             self._threads.append(t)
@@ -671,7 +704,12 @@ class AutomationEngine:
         self._stop_notify_proc()
         with self._queue_cv:
             self._queue_cv.notify_all()
+        threads = list(self._threads)
         self._threads.clear()
+        me = threading.current_thread()
+        for t in threads:
+            if t is not me:
+                t.join(timeout=2.0)
 
     @property
     def started(self) -> bool:
@@ -808,6 +846,28 @@ class AutomationEngine:
         parsed = parse_hypr_event(line)
         return self.handle_event(*parsed) if parsed else 0
 
+    def look_for_windows(self) -> int:
+        """Which windows opened since the last look. Returns how many automations it queued.
+
+        A new window has a higher number than all before it. One with a lower number that comes up was already there: on
+        another Space, or minimized."""
+        assert self._every_window is not None
+        seen = self._every_window()
+        newest, windows = int(seen.get("newest") or 0), seen.get("windows") or []
+        if not self._newest or not newest:
+            self._newest = newest
+            return 0
+        queued = 0
+        for window in windows:
+            number = int(window["number"])
+            if window.get("shown") and number > self._newest and number not in self._opened:
+                self._opened.add(number)
+                queued += self.handle_event("window_open", {
+                    "address": hex(number), "workspace": "", "class": str(window.get("class") or ""), "title": str(window.get("title") or ""),
+                })
+        self._opened &= {int(window["number"]) for window in windows}
+        return queued
+
     def _enqueue(self, automation_id: str, variables: dict[str, Any], source: str) -> bool:
         with self._queue_cv:
             if any(q[0] == automation_id and q[1] == variables for q in self._queue):
@@ -862,11 +922,13 @@ class AutomationEngine:
             # The agent needs to know which file the run is about: "open it" -> "open /…/a.pdf".
             rendered = attach_file_path(rendered, str(variables.get("path") or ""))
         payload = {"prompt": rendered, "source": "automation", "automationId": a.id, "unattended": True}
-        if a.budget == "local_only":
+        # Words from an app the user doesn't share stay on this computer.
+        private = bool(variables and _FROM_AN_APP.search(a.prompt)) and not self._shares(str(variables.get("class") or variables.get("app") or ""))
+        if a.budget == "local_only" or private:
             payload["localOnly"] = True
             tier = self._predict({"prompt": rendered})
             if tier not in LOCAL_TIERS:
-                msg = f'"{a.prompt}" needs the agent, and this automation may not use it. You can allow it in the control panel.'
+                msg = KEPT_PRIVATE if private else f'"{a.prompt}" needs the agent, and this automation may not use it. You can allow it in the control panel.'
                 self.store.record_run(a.id, at=now, ok=False, result=msg, counted=False)
                 if a.notify != "never":
                     self._notify("Doji skipped an automation", msg, urgency="normal")
@@ -988,6 +1050,18 @@ class AutomationEngine:
                     self._stop_notify_proc()
                 return
             time.sleep(10.0)
+
+    def _windows_loop(self) -> None:
+        """Looks only while an automation waits for a window."""
+        while not self._stop.wait(WINDOW_LOOK_SECONDS):
+            if self.paused or not any(a.enabled and a.trigger.get("type") == "window_open" for a in self.store.all()):
+                self._newest = 0
+                self._opened.clear()
+                continue
+            try:
+                self.look_for_windows()
+            except Exception:
+                pass
 
     def _hypr_loop(self) -> None:
         backoff = 2.0

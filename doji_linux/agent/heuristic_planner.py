@@ -91,7 +91,8 @@ _SCROLL_AMOUNT = (
 _NOT_TYPED = frozenset(
     "up out a an the my me some something anything that this it your our in into on as for to with about of and".split()
 )
-_USER_FOLDERS = {"downloads": "Downloads", "documents": "Documents", "pictures": "Pictures", "music": "Music", "videos": "Videos", "desktop": "Desktop"}
+# macOS calls it Movies.
+_USER_FOLDERS = {"videos": ("Videos", "Movies"), "movies": ("Movies", "Videos"), "home": ("",)}
 # After "again" or "a little more" this long, the last scroll, volume change or skip is still the one meant.
 REPEAT_SECONDS = 15.0
 NOTHING_TO_REPEAT = "There is nothing to repeat."
@@ -251,14 +252,14 @@ def parse_single_command(prompt: str) -> HeuristicCommand | None:
         return HeuristicCommand(intent="volume", action=action, numbers=[amt])
 
     # A folder in the home folder, said by name
-    m = re.match(r"(?i)^(?:open|show)\s+(?:the\s+|my\s+)?(downloads|documents|pictures|music|videos|desktop|home)\s+folder$", original)
+    m = re.match(r"(?i)^(?:open|show)\s+(?:the\s+|my\s+)?(downloads|documents|pictures|music|videos|movies|desktop|home)\s+folder$", original)
     if m:
         name = m.group(1).lower()
-        path = Path.home() / _USER_FOLDERS[name] if name in _USER_FOLDERS else Path.home()
-        if path.is_dir():
-            return HeuristicCommand(intent="open_file", target=str(path))
+        for folder in _USER_FOLDERS.get(name, (name.capitalize(),)):
+            if (path := Path.home() / folder).is_dir():
+                return HeuristicCommand(intent="open_file", target=str(path))
 
-    # A screenshot: Omarchy asks what to capture
+    # A screenshot: the system asks what to capture
     if re.match(r"(?i)^(?:(?:take|grab|capture|make)\s+(?:a\s+|the\s+)?)?(?:screen\s?shot|screen\s+capture|screen)$", original) and re.search(
         r"(?i)screen\s?shot|screen\s+capture|^(?:take|grab|capture)\b", original
     ):
@@ -311,7 +312,7 @@ def parse_single_command(prompt: str) -> HeuristicCommand | None:
         "lock system": "lock",
         "lock my screen": "lock",
     }
-    if norm in omarchy_map:
+    if omarchy_map.get(norm) in DesktopService.system_actions():
         return HeuristicCommand(intent="omarchy_action", action=omarchy_map[norm])
 
     # Instant browser tab controls

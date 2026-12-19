@@ -28,7 +28,8 @@ import WebKit
         // The values arrive just before they change, so look at them a moment later.
         model.objectWillChange.merge(with: service.objectWillChange).receive(on: RunLoop.main).sink { [weak self] in self?.follow() }.store(in: &watching)
         service.$settings.receive(on: RunLoop.main).sink { [weak model] in if let spot = Rules.Spot(rawValue: $0.text("companionPosition")) { model?.spot = spot } }.store(in: &watching)
-        model.$spot.receive(on: RunLoop.main).sink { [weak self] _ in if self?.grabbed == nil { self?.place() } }.store(in: &watching)
+        model.$spot.map { _ in () }.merge(with: model.$makingRoom.map { _ in () }).receive(on: RunLoop.main)
+            .sink { [weak self] in if self?.grabbed == nil { self?.place() } }.store(in: &watching)
     }
 
     override var canBecomeKey: Bool { model.focused }
@@ -65,9 +66,18 @@ import WebKit
         // The screen the user is on when Doji comes up. It stays there.
         if !isVisible { home = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main }
         guard let area = home?.visibleFrame else { return }
-        let x = model.spot == .left ? area.minX : model.spot == .right ? area.maxX - frame.width : area.midX - frame.width / 2
+        let x = model.at == .left ? area.minX : model.at == .right ? area.maxX - frame.width : area.midX - frame.width / 2
         let height = min(640, area.height * 0.75)
         setFrame(NSRect(x: x.rounded(), y: area.maxY - height, width: frame.width, height: height), display: true)
+    }
+
+    private func fromTheTop(_ box: NSRect) -> CGRect { CGRect(x: box.minX, y: (NSScreen.screens.first?.frame.maxY ?? 0) - box.maxY, width: box.width, height: box.height) }
+    /// Where Doji lives: the screen below the menu bar.
+    var area: CGRect { fromTheTop((isVisible ? home : NSScreen.main)?.visibleFrame ?? .zero) }
+    /// The middle of the dog's own place.
+    var markPlace: CGPoint {
+        let all = area
+        return CGPoint(x: model.at == .left ? all.minX + 47 : model.at == .right ? all.maxX - 47 : all.midX, y: all.minY + 39)
     }
 
     func takeKeyboard(_ on: Bool) {
@@ -83,11 +93,15 @@ import WebKit
         }
     }
 
+    /// macOS selects everything in a field that gets the keyboard, and the next key would replace what was just said.
+    func caretToEnd() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in (self?.firstResponder as? NSTextView)?.moveToEndOfDocument(nil) } }
+
     /// A click somewhere else gives the keyboard back too.
     func windowDidResignKey(_ notification: Notification) { if !changingKeyboard, model.focused { model.leave(done: false) } }
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, model.key(event) { return }
+        if event.type == .leftMouseDown { model.steppedIn() }
         if event.type == .rightMouseDown { model.leave(done: false); model.openControlPanel(""); return }
         super.sendEvent(event)
     }
@@ -101,7 +115,7 @@ import WebKit
     }
     func drop() {
         guard grabbed != nil, let area = home?.visibleFrame else { return }
-        let mark = model.spot == .left ? 47.0 : model.spot == .right ? frame.width - 47 : frame.width / 2
+        let mark = model.at == .left ? 47.0 : model.at == .right ? frame.width - 47 : frame.width / 2
         model.dropped(at: frame.minX + mark - area.minX, width: area.width)
         grabbed = nil
         NSAnimationContext.runAnimationGroup { how in

@@ -33,7 +33,11 @@ Everything is in the first public version, but it is built in stages and each on
    TextEdit: windows, pictures, elements, typing, shortcuts, the clipboard, clicks, scrolling. A job by Antigravity on the
    screen worked, and private mode hid everything else. Escape twice stops it, and a hand on the mouse is
    noticed (both tried with a stand-in). Still to try by hand: the hotkeys, the outline, "ask about this".*
-4. **The rest.** Voice, the pointing guide, games, automations at login, sounds.
+4. **The rest.** Voice, the pointing guide, games, automations at login, sounds. *Built (`Voice.swift`, `Overlay.swift`,
+   `automations.py`, `notifications.py`): Whisper speech input through the app's microphone (`Control+Option+S`), the Mac's
+   own voice (`say`), the pointing dog and outline, game turns, window-open and idle/return automations, Open at login,
+   Doji-named notifications, and in-app chimes. Still to try on the real Mac after a restart: live microphone, speech
+   speed without a stuck sound service, reading aloud, chimes, Open at login, and a real pointing guide.*
 5. **Others can install it.** Free and open source, for Omarchy and macOS from one repository. On a Mac one command downloads
    the source and builds Doji there, so no paid Apple account is needed and macOS doesn't warn about an app from elsewhere.
    A ready-made download signed by Apple can come later. Updates build it again; the permissions must stay, with a signature
@@ -57,6 +61,16 @@ A stage is done when it was tried on the real Mac, not when it compiles.
 - **Limits.** Windows on other Spaces aren't listed, and no app can switch Spaces. An agent's own commands have Doji's permissions too
   (`screencapture`, `osascript`); only its instructions keep it from them, so private mode is no wall there.
 - **The system's Python is too old** (3.9), so Doji brings its own.
+- **Many short sound programs leave `coreaudiod` stuck** (hundreds of `afplay` calls during tests left it taking over two
+  cores until restart). On a Mac the app plays chimes itself (`AudioServicesPlaySystemSound`, one at a time), and tests
+  never start a sound program (`tests_linux/__init__.py`).
+- **Notifications from `osascript` show under Script Editor**, so Doji's app posts them through `UNUserNotificationCenter`
+  under its own name.
+- **macOS doesn't expose other apps' notifications**, so notification automations are refused with an explanation.
+  Window-open automations watch `CGWindowListCopyWindowInfo` (only while one is enabled) and idle/return reads
+  `CGEventSource.secondsSinceLastEventType`.
+- **The pointer's soft shadow made the blue edge look too large**, so Doji masks out semi-transparent pixels before drawing
+  the 1.4 pt edge around the cursor's shape.
 
 ## To check
 

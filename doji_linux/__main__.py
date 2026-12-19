@@ -22,11 +22,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="say what Doji needs on this computer, and how to fix what is missing")
     parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="with --check: how long Doji may take to start")
     args = parser.parse_args(argv)
+    app = None
     if IS_MAC:
         from .mac import app_line, shell_path
 
         app_line.take()
         shell_path.add()
+        app = app_line.line() if app_line.line().open else None
     if args.check:
         return from_terminal(args.wait)
     if missing := check_pillow():
@@ -60,7 +62,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
 
     try:
-        while not stop_flag["stop"]:
+        # Without its Mac app Doji can't do much, and the next app starts a daemon of its own.
+        while not stop_flag["stop"] and (app is None or app.open):
             time.sleep(0.25)
     finally:
         runtime.stop()

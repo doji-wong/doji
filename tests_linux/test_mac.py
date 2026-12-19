@@ -5,16 +5,19 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from doji_linux import clones, config, setup_check
+from doji_linux import __main__, clones, config, setup_check
 from doji_linux.agent import prompt_library
 from doji_linux.branding import BUNDLED_PROMPTS_DIR, IS_MAC
 from doji_linux.linux import notifications, permissions, terminals
-from doji_linux.mac import shell_path
+from doji_linux.mac import app_line, shell_path
 from doji_linux.mac.windows import browser_in
+
+from .fake_mac_app import FakeMacApp
 
 
 class CoreTests(unittest.TestCase):
@@ -60,22 +63,50 @@ class CoreTests(unittest.TestCase):
                 self.assertFalse(config.sign_in_found("claude"))
             looked.assert_not_called()
 
-    def test_words_never_become_a_part_of_the_notification_s_script(self) -> None:
-        with patch.object(notifications, "IS_MAC", True), patch.object(notifications.subprocess, "Popen") as started, \
-                patch.object(notifications.threading, "Thread", side_effect=lambda target, daemon: Mock(start=target)):
-            self.assertTrue(notifications.notify_desktop("Done", '" & (do shell script "id") & "'))
-        command = started.call_args.args[0]
-        self.assertEqual(command[-2:], ["Done", '" & (do shell script "id") & "'])
-        self.assertNotIn("do shell script", " ".join(command[:-2]))
+    def test_notifications_come_from_the_app(self) -> None:
+        app = FakeMacApp()
+        self.addCleanup(app.close)
+        with patch.object(notifications, "IS_MAC", True), patch.object(notifications.subprocess, "Popen", side_effect=AssertionError("no program for it")):
+            self.assertFalse(notifications.notify_desktop("Doji finished", "Nobody shows this one."))
+            with patch.object(app_line, "_line", app.line):
+                self.assertTrue(notifications.notify_desktop("Doji finished", "Moved  3 files.\n"))
+                app.line.ask("allowed")  # it answers in order, so the one before has arrived
+        self.assertEqual(app.did("notify"), [{"do": "notify", "title": "Doji finished", "body": "Moved 3 files."}])
 
     def test_the_setup_names_nothing_from_omarchy(self) -> None:
         for allowed in ({"control": True, "pictures": True}, {"control": True, "pictures": False}, {"why": "No app."}):
             checks = setup_check.check_mac(allowed)
             self.assertTrue(setup_check.report(checks)["ready"])  # files work without the screen
-            self.assertEqual([c.ok for c in checks[1:]], [bool(allowed.get("control")), bool(allowed.get("pictures"))])
+            self.assertEqual([c.ok for c in checks], [True, bool(allowed.get("control")), bool(allowed.get("pictures")), True])
             self.assertNotRegex(" ".join(c.detail for c in checks), r"(?i)omarchy|hyprland")
         with patch.object(permissions, "IS_MAC", True):
             self.assertNotRegex(json.dumps(permissions.probe_permissions("http://127.0.0.1:1")), r"(?i)hyprland|omarchy pkg")
+
+    def test_what_the_setup_says_about_talking(self) -> None:
+        def talking(listening: dict, **more: bool) -> tuple[bool, str, str]:
+            one = setup_check.check_voice(config.DojiSettings(), listening, {}, setup_check.MAC_KEYS, **more)[0]
+            return one.ok, one.detail, one.fix
+
+        self.assertEqual(talking({"ready": True}), (True, "Hold Control + Option + S and talk.", ""))
+        self.assertEqual(talking({"ready": True}, closed=True),
+                         (False, "Doji may not use the microphone yet. Hold Control + Option + S and talk: macOS asks you then.", ""))
+        # There the app sets it up, so there is no command to paste.
+        self.assertEqual(talking({"ready": False, "fix": "", "setupHint": "Click the dog."}), (False, "Click the dog.", ""))
+
+    def test_the_core_ends_with_its_app(self) -> None:
+        app, runtime = FakeMacApp(), Mock()
+        with patch.object(__main__, "IS_MAC", True), patch.object(app_line, "take"), patch.object(app_line, "_line", app.line), \
+                patch.object(shell_path, "add"), patch.object(__main__.signal, "signal"), patch.dict(os.environ, {"DOJI_AUTOMATIONS": "0"}), \
+                patch("doji_linux.server.DojiRuntime", return_value=runtime), patch("doji_linux.agent.fast_engine.FastEngine"), \
+                patch("builtins.print"):
+            core = threading.Thread(target=__main__.main, args=(["--port", "0"],), daemon=True)
+            core.start()
+            core.join(0.6)
+            self.assertTrue(core.is_alive())
+            app.close()
+            core.join(3)
+        self.assertFalse(core.is_alive())
+        runtime.stop.assert_called_once_with()
 
     def test_what_ps_says_about_a_terminal(self) -> None:
         said = "  10     1     0 ??       /System/Terminal.app/Terminal\n  20    10    22 ttys003  login\n  21    20    22 ttys003  -zsh\n  22    21    22 ttys003  /usr/bin/ssh\n"

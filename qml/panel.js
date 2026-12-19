@@ -100,7 +100,7 @@ function agents(settings) {
 // The line under its name: what it needs first, if its check in the setup fails.
 function help(row, setup, words) {
   var need = row.check ? missing(setup).filter(function(c) { return c.id === row.check })[0] : null
-  if (need) return need.detail + " " + fill(words.t("setup.run"), need.fix)
+  if (need) return need.detail + (need.fix ? " " + fill(words.t("setup.run"), need.fix) : "")
   return row.help ? words.t(row.help) : ""
 }
 
@@ -140,6 +140,10 @@ function voices(settings, words) {
   }
   if (have.piper) add("piper", have.piperVoices)
   if (have.kokoro) add("kokoro", have.kokoroVoices)
+  if (have.system) {
+    list.push({ value: "system", label: words.t("voice.mac") })
+    add("system", have.systemVoices)
+  }
   if (have.espeakNg) list.push({ value: "espeak-ng", label: words.t("voice.robot") })
   var now = voice(settings)
   if (!list.some(function(o) { return o.value === now })) list.push({ value: now, label: voiceName(now.split("/").pop()) })

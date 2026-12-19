@@ -266,6 +266,14 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(self.js("labels(rows.codingAgentModel)", codingAgentModel="my-own")[2], "Claude: my-own")
         self.assertIn("Codex: my-own", self.js("labels(rows.screenModel)", fastModel="my-own"))
 
+    def test_the_mac_s_own_voices(self) -> None:
+        status = {"system": True, "systemVoices": ["Ava (Premium)", "Samantha"], "espeakNg": False, "piper": False, "kokoro": False}
+        self.assertEqual(self.js("labels(rows.voice)", ttsStatus=status), ["Automatic", "The Mac's own", "Ava (Premium)", "Samantha"])
+        self.assertEqual(self.js("Panel.change(rows.voice, 'system/Ava (Premium)')"), {"ttsEngine": "system", "ttsVoice": "Ava (Premium)"})
+        self.assertEqual(self.js("Panel.valueOf(rows.voice, settings)", ttsEngine="system", ttsVoice="auto"), "system")
+        # One that this list no longer has stays in it.
+        self.assertEqual(self.js("labels(rows.voice)", ttsStatus=status, ttsEngine="system", ttsVoice="Zoe (Enhanced)")[-1], "Zoe (Enhanced)")
+
     def test_without_codex_the_screen_goes_by_size(self) -> None:
         claude = self.SETTINGS["detectedCodingAgents"][:1]  # type: ignore[index]
         self.assertEqual(self.js("Panel.valueOf(rows.screenModel, settings)", detectedCodingAgents=claude), "")

@@ -30,6 +30,8 @@ HOTKEYS = {
     "stop": ("Stop Doji", "doji/script/stop.sh"),
     "talk": ("Talk to Doji", "talk.sh press"),
 }
+# The Mac app sets these itself (mac/Sources/App.swift).
+MAC_KEYS = {"ask": "Control + Option + A", "about": "Control + Option + D", "talk": "Control + Option + S", "stop": "Control + Option + Escape"}
 ADD_PILLOW = "python3 -m pip install pillow" if IS_MAC else "omarchy pkg add python-pillow"
 ADD_CODEX = "brew install --cask codex" if IS_MAC else "omarchy install ai cli codex"
 _MODIFIERS = ((64, "Super"), (4, "Ctrl"), (8, "Alt"), (1, "Shift"))
@@ -104,6 +106,7 @@ def check_mac(allowed: dict[str, Any]) -> list[Check]:
         Check("windows", "Mouse and keyboard", *_either(bool(allowed.get("control")), "Doji can use windows, the mouse and the keyboard.",
                                                         why or f"Doji may not use windows, the mouse and the keyboard yet. {how}"), needed=False),
         Check("pictures", "Pictures", *_either(bool(allowed.get("pictures")), "Doji can see the screen.", why or f"Doji may not see the screen yet. {how}"), needed=False),
+        _hotkeys(MAC_KEYS),
     ]
 
 
@@ -147,6 +150,10 @@ def check_hotkeys(binds: list[dict[str, Any]], config: str) -> Check:
     absent = [words for what, words in (("ask", "ask Doji"), ("stop", "stop Doji")) if what not in here]
     if absent:
         return Check("hotkeys", "Hotkeys", False, f"There is no hotkey to {' or '.join(absent)}.", script_command("setup_linux.sh"))
+    return _hotkeys(keys)
+
+
+def _hotkeys(keys: dict[str, str]) -> Check:
     does = {"ask": "asks", "about": "asks about what's on the screen", "stop": "stops Doji"}
     said = [f"{keys[what]} {words}" for what, words in does.items() if what in keys]
     return Check("hotkeys", "Hotkeys", True, (", ".join(said) if said else "Your own keys are set") + ".")
@@ -184,10 +191,16 @@ def hyprland_config() -> str:
     return "\n".join(text)
 
 
-def check_voice(settings: DojiSettings, listening: dict[str, Any], speaking: dict[str, Any], keys: dict[str, str]) -> list[Check]:
-    ready = bool(listening.get("ready"))
-    how = f"Hold {keys['talk']} and talk." if "talk" in keys else "Click the microphone and talk."
-    checks = [Check("talking", "Talking", ready, how if ready else "You can't talk to Doji yet.", str(listening.get("fix") or ""), needed=False)]
+def check_voice(settings: DojiSettings, listening: dict[str, Any], speaking: dict[str, Any], keys: dict[str, str], closed: bool = False) -> list[Check]:
+    """`closed`: macOS doesn't let Doji use the microphone yet."""
+    ready, fix = bool(listening.get("ready")), str(listening.get("fix") or "")
+    if ready:
+        how = f"Hold {keys['talk']} and talk." if "talk" in keys else "Click the microphone and talk."
+        if closed:
+            how = f"Doji may not use the microphone yet. {how[:-1]}: macOS asks you then."
+    else:  # without a command that fixes it, the hint says what to do
+        how = "You can't talk to Doji yet." if fix else str(listening.get("setupHint") or "")
+    checks = [Check("talking", "Talking", ready and not closed, how, fix, needed=False)]
     if settings.voiceMode != "off":
         ok = bool(speaking.get("ready"))
         checks.append(Check("voice", "Reading aloud", ok, "Doji can read answers aloud." if ok else "Doji has no voice yet.", script_command("setup_tts.sh"), needed=False))

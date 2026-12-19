@@ -1394,17 +1394,33 @@ class DesktopService:
         "lock": ("omarchy-system-lock", "Locked the screen."),
         "screenshot": ("omarchy-capture-screenshot", "Started a screenshot. Pick what to capture."),
     }
+    # What macOS has of them: a command or a shortcut.
+    MAC_ACTIONS: dict[str, tuple[str, str]] = {
+        "spotlight": ("cmd+space", "Opened Spotlight."),
+        "apps": ("open -a Launchpad || open -a Apps", "Opened the list of apps."),  # "Apps" since macOS 26
+        "lock": ("ctrl+cmd+q", "Locked the screen."),
+        "screenshot": ("open -a Screenshot", "Started a screenshot. Pick what to capture."),
+    }
+
+    @classmethod
+    def system_actions(cls) -> dict[str, tuple[str, str]]:
+        return cls.MAC_ACTIONS if IS_MAC else cls.OMARCHY_ACTIONS
 
     def trigger_omarchy_action(self, action: str) -> dict[str, Any]:
         key = (action or "").strip().lower()
-        entry = self.OMARCHY_ACTIONS.get(key)
+        entry = self.system_actions().get(key)
         if entry is None:
-            raise ValueError(f"Unsupported Omarchy action '{action}'. Supported: {', '.join(sorted(self.OMARCHY_ACTIONS))}.")
+            raise ValueError(f"Unsupported {'Mac' if IS_MAC else 'Omarchy'} action '{action}'. Supported: {', '.join(sorted(self.system_actions()))}.")
         cmd, summary = entry
-        self.hyprland.launch_command(cmd)
+        ok = True
+        if IS_MAC and not cmd.startswith("open "):
+            ok, _, said = self.input.press_key(cmd)
+            summary = summary if ok else said
+        else:
+            self.hyprland.launch_command(cmd)
         return {
             "contractVersion": CONTRACT_VERSION,
-            "ok": True,
+            "ok": ok,
             "recipe": "omarchy_action",
             "action": key,
             "summary": summary,

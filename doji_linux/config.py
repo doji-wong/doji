@@ -22,7 +22,7 @@ SUPPORTED_BACKENDS = ("coding_agent", "api", "instant")
 SUPPORTED_SAFETY_MODES = ("auto_with_guardrails", "confirm_destructive", "unrestricted")
 SUPPORTED_INTERACTION_MODES = ("end_user", "fast")
 SUPPORTED_VOICE_MODES = ("off", "summaries", "actions")
-SUPPORTED_TTS_ENGINES = ("auto", "piper", "kokoro", "espeak-ng")
+SUPPORTED_TTS_ENGINES = ("auto", "piper", "kokoro", "system", "espeak-ng")
 # Who does work on the screen: the fast engine when Codex is signed in, or always the coding agent.
 SUPPORTED_SCREEN_ENGINES = ("fast", "agent")
 # Where Doji's mark sits at the top of the screen. Dragging it there changes this.
@@ -136,7 +136,7 @@ class DojiSettings:
     soundEffectsEnabled: bool = True
     voiceOutputEnabled: bool = False
     voiceMode: str = "off"  # off | summaries | actions
-    ttsEngine: str = "auto"  # auto | piper | kokoro | espeak-ng
+    ttsEngine: str = "auto"  # auto | piper | kokoro | system (the Mac's own) | espeak-ng
     ttsVoice: str = "auto"
     ttsSpeed: float = 1.0
     # The languages the user speaks to Doji ("en", "tl"); empty = the ones chosen in script/setup_speech.sh.

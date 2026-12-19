@@ -1,4 +1,5 @@
 import AppKit
+import UserNotifications
 
 /// The line to Doji's core. macOS lets only this app see the screen and use the mouse and keyboard, so the core asks for each
 /// of it here: one line of JSON with a number, what to do and with what, and one line back with the same number.
@@ -40,7 +41,8 @@ final class Line: @unchecked Sendable {
                     // Each on its own: one app that doesn't answer must not hold up Stop.
                     DispatchQueue.global(qos: .userInitiated).async { [self] in
                         var said = act(asked.text("do"), asked)
-                        said["id"] = asked["id"]
+                        guard let number = asked["id"] else { return }   // it was only told, not asked
+                        said["id"] = number
                         send(said)
                     }
                 }
@@ -82,23 +84,39 @@ enum Allowed {
     static func askForPictures() { _ = CGRequestScreenCaptureAccess() }
 }
 
+/// "Doji finished", for a user who went on with something else. The first time, macOS asks them whether Doji may.
+enum Notices {
+    static func show(_ title: String, _ text: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { may, _ in
+            guard may else { return }   // the card says it too
+            let notice = UNMutableNotificationContent()
+            (notice.title, notice.body) = (title, text)
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: notice, trigger: nil))
+        }
+    }
+}
+
 /// What the core may ask for.
 final class Desk: @unchecked Sendable {
-    let windows = WindowList(), pictures = Camera(), hands = Hands(), elements: Elements
+    let windows = WindowList(), pictures = Camera(), hands = Hands(), chimes = Chimes(), elements: Elements, microphone: Microphone
     weak var line: Line?
     private let words: Words
 
     init(_ words: Words) {
         self.words = words
         elements = Elements(windows)
+        microphone = Microphone(words)
         hands.noticed = { [weak self] kind in self?.line?.send(["event": "hands", "kind": kind]) }
+        microphone.heard = { [weak self] number, sound in self?.line?.send(["event": "sound", "of": number, "pcm": sound.base64EncodedString()]) }
     }
 
     /// Runs away from the main thread.
     func act(_ what: String, _ a: [String: Any]) -> [String: Any] {
         do {
             switch what {
-            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures]
+            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures, "microphone": Microphone.allowed == .authorized]
             case "screens": return ["screens": Screens.all(), "locked": Screens.locked]
             case "pointer":
                 let at = CGEvent(source: nil)?.location ?? .zero
@@ -107,6 +125,13 @@ final class Desk: @unchecked Sendable {
                 guard Allowed.pictures else { throw No(words.t("mac.noPictures")) }
                 return try pictures.take(a)
             case "playing": return ["on": Sound.playing]
+            case "everyWindow": return WindowList.every()
+            case "notify": Notices.show(a.text("title"), a.text("body")); return ["ok": true]
+            case "sound": chimes.play(a.text("path")); return ["ok": true]
+            case "listen":
+                let number = Int(a.number("of"))
+                if a.flag("on") { try microphone.start(number) } else { microphone.stop(number) }
+                return ["ok": true]
             case "keepClipboard": return ["ok": Clipboard.keep()]
             case "returnClipboard": Clipboard.giveBack(); return ["ok": true]
             case "copy": Clipboard.put(a.text("text"), passing: a.flag("passing")); return ["ok": true]

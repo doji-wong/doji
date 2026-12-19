@@ -1,4 +1,5 @@
-"""Local neural TTS (Piper / Kokoro ONNX) with espeak-ng fallback and interrupt-with-latest playback."""
+"""Reads aloud on this computer: with Piper or Kokoro when they are set up, else with the Mac's own voice or eSpeak. What comes
+last interrupts what came before."""
 
 from __future__ import annotations
 
@@ -11,9 +12,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from ..branding import script_command, tts_runtime_dir
+from ..branding import IS_MAC, script_command, tts_runtime_dir
 
 DEFAULT_PIPER_VOICE = "en_US-lessac-medium"
 DEFAULT_KOKORO_VOICE = "am_michael"
@@ -37,6 +38,22 @@ _MD_FORMAT_RE = re.compile(r"[`*_~#]+")
 _BULLET_RE = re.compile(r"(?m)^\s*[-*•]\s+")
 
 _WORKER_SCRIPT = Path(__file__).resolve().with_name("tts_worker.py")
+
+# The voice every Mac has.
+SAY = "/usr/bin/say"
+_SAY_WORDS_PER_MINUTE = 185
+_SAY_VOICE_RE = re.compile(r"^(\S.*?)\s+([a-z]{2,3})[_-]\S+\s+#")
+# Voices that sing, whisper or sound like a machine.
+_JOKE_VOICES = {
+    "Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", "Deranged", "Eddy", "Flo", "Fred", "Good News", "Grandma", "Grandpa", "Hysterical", "Jester",
+    "Junior", "Kathy", "Organ", "Pipe Organ", "Ralph", "Reed", "Rocko", "Sandy", "Shelley", "Superstar", "Trinoids", "Whisper", "Wobble", "Zarvox",
+}
+
+
+def mac_voices(listed: str) -> list[tuple[str, str]]:
+    """(name, language) of the voices in what `say -v ?` prints, without the jokes."""
+    found = [(m[1], m[2]) for line in listed.splitlines() if (m := _SAY_VOICE_RE.match(line))]
+    return [(name, language) for name, language in found if name.split(" (")[0] not in _JOKE_VOICES]
 
 
 def normalize_for_speech(text: str, *, is_action: bool = False) -> str:
@@ -74,10 +91,14 @@ def normalize_for_speech(text: str, *, is_action: bool = False) -> str:
 
 
 class SpeechOutput:
-    """Non-blocking Linux TTS playback with warm neural worker and interrupt-with-latest semantics."""
+    """Never makes who calls it wait, and keeps the neural voice's process ready."""
 
-    def __init__(self, runtime_dir: Path | None = None, dedupe_window_seconds: float = 1.5) -> None:
+    def __init__(self, runtime_dir: Path | None = None, dedupe_window_seconds: float = 1.5, system_voice: bool = IS_MAC) -> None:
         self._runtime_dir = runtime_dir
+        self._system_voice = system_voice and os.access(SAY, os.X_OK)
+        self._system_voices: list[tuple[str, str]] | None = None  # None until somebody asked
+        # The languages the user speaks: the settings offer the Mac's voices for those and for English.
+        self.languages: Callable[[], list[str]] = list
         self._dedupe_window = dedupe_window_seconds
         self._lock = threading.Lock()
         self._worker_lock = threading.Lock()
@@ -114,6 +135,8 @@ class SpeechOutput:
     def _detect_audio_player() -> list[str] | None:
         if shutil.which("pw-play"):
             return ["pw-play"]
+        if IS_MAC and shutil.which("afplay"):
+            return ["afplay"]
         if shutil.which("paplay"):
             return ["paplay"]
         if shutil.which("aplay"):
@@ -134,6 +157,23 @@ class SpeechOutput:
                 return True
         return False
 
+    def _voices_of_the_mac(self) -> list[str]:
+        """Asking takes a moment, and forever when macOS's sound service is stuck. So the settings show them the next time."""
+        if not self._system_voice:
+            return []
+        if self._system_voices is None:
+            self._system_voices = []
+            threading.Thread(target=self._ask_for_voices, name="doji-voices", daemon=True).start()
+        wanted = {"en", *self.languages()}
+        return [name for name, language in self._system_voices if language in wanted]
+
+    def _ask_for_voices(self) -> None:
+        try:
+            said = subprocess.run([SAY, "-v", "?"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20, check=False).stdout
+        except (OSError, subprocess.SubprocessError):
+            said = ""
+        self._system_voices = mac_voices(said)
+
     def status(self) -> dict[str, Any]:
         piper_models = self._piper_models()
         piper_ready = bool(
@@ -149,6 +189,8 @@ class SpeechOutput:
             active_engine = "piper"
         elif kokoro_ready and player:
             active_engine = "kokoro"
+        elif self._system_voice:
+            active_engine = "system"
         elif espeak_ready:
             active_engine = "espeak-ng"
 
@@ -158,10 +200,12 @@ class SpeechOutput:
             "activeEngine": active_engine,
             "piper": piper_ready,
             "kokoro": kokoro_ready,
+            "system": self._system_voice,
             "espeakNg": espeak_ready,
             "audioPlayer": player[0] if player else None,
             "piperVoices": sorted(piper_models.keys()),
             "kokoroVoices": list(DEFAULT_KOKORO_VOICES) if kokoro_ready else [],
+            "systemVoices": self._voices_of_the_mac(),
             "runtimeDir": str(self._root()),
             "setupHint": None
             if ready
@@ -175,9 +219,11 @@ class SpeechOutput:
             return "piper" if (st["piper"] and st["audioPlayer"]) else None
         if req == "kokoro":
             return "kokoro" if (st["kokoro"] and st["audioPlayer"]) else None
+        if req == "system":
+            return "system" if st["system"] else None
         if req == "espeak-ng":
             return "espeak-ng" if st["espeakNg"] else None
-        # Auto fallback chain: Piper -> Kokoro -> espeak-ng
+        # Auto fallback chain: Piper -> Kokoro -> the Mac's own -> espeak-ng
         return st["activeEngine"]
 
     def _terminate_playback_locked(self) -> None:
@@ -312,18 +358,32 @@ class SpeechOutput:
             return
         wpm = int(max(90, min(320, round(175 * speed))))
         v = voice if voice and voice != "auto" else DEFAULT_ESPEAK_VOICE
+        self._say_with([espeak, "-v", v, "-s", str(wpm), text], "", generation)
+
+    def _run_system(self, text: str, voice: str, speed: float, generation: int) -> None:
+        # Without a voice and a speed it uses the ones the user chose for the Mac.
+        how = [SAY, *(["-v", voice] if voice and voice != "auto" else []), *(["-r", str(round(_SAY_WORDS_PER_MINUTE * speed))] if speed != 1.0 else [])]
+        # "[[…]]" would be a command to the voice, such as one to change its volume.
+        self._say_with(how, text.replace("[[", "[ ["), generation)
+
+    def _say_with(self, command: list[str], text: str, generation: int) -> None:
+        """A program that speaks by itself. `text`: what it reads from its input."""
         proc: subprocess.Popen[Any] | None = None
         try:
             with self._lock:
                 if generation != self._generation:
                     return
                 proc = subprocess.Popen(
-                    [espeak, "-v", v, "-s", str(wpm), text],
+                    command,
+                    stdin=subprocess.PIPE if text else subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
                 self._play_proc = proc
+            if text and proc.stdin is not None:
+                with proc.stdin:
+                    proc.stdin.write(text.encode())
             proc.wait()
         except Exception:
             pass
@@ -415,8 +475,8 @@ class SpeechOutput:
             self._terminate_playback_locked()
 
         safe_speed = max(0.5, min(2.0, float(speed or 1.0)))
-        if resolved == "espeak-ng":
-            target = self._run_espeak
+        if resolved in ("espeak-ng", "system"):
+            target = self._run_espeak if resolved == "espeak-ng" else self._run_system
             args: tuple[Any, ...] = (cleaned, voice, safe_speed, gen)
         else:
             target = self._run_neural

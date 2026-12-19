@@ -7,6 +7,9 @@ needs one says so.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import contextlib
 import json
 import os
 import queue
@@ -27,12 +30,14 @@ class AppLine:
         self._lock = threading.Lock()
         self._number = 0
         self._waiting: dict[int, queue.SimpleQueue[dict[str, Any]]] = {}
-        # What the app tells by itself: called with the kind, such as "click", when the user touches the mouse or keyboard.
+        # What the app tells by itself: the kind, such as "click", when the user touches the mouse or keyboard, and what the
+        # microphone hears, with the number of the recording. on_sound must not wait for anything.
         self.on_hands: Callable[[str], None] | None = None
+        self.on_sound: Callable[[int, bytes], None] | None = None
         self._hands: queue.SimpleQueue[str | None] = queue.SimpleQueue()
         if end is not None:
             threading.Thread(target=self._read, args=(end,), name="doji-app-line", daemon=True).start()
-            threading.Thread(target=self._tell, name="doji-app-hands", daemon=True).start()
+            threading.Thread(target=self._pass_on, name="doji-app-hands", daemon=True).start()
 
     @property
     def open(self) -> bool:
@@ -54,13 +59,24 @@ class AppLine:
         try:
             said = answer.get(timeout=timeout)
         except queue.Empty:
-            raise AppError("Doji's Mac app didn't answer in time.") from None
+            raise AppError("Doji's Mac app didn't answer in time.") from TimeoutError()
         finally:
             with self._lock:
                 self._waiting.pop(number, None)
         if said.get("error"):
             raise AppError(str(said["error"]))
         return said
+
+    def tell(self, what: str, **details: Any) -> bool:
+        """For what needs no answer, such as a sound. False without an app."""
+        with self._lock:
+            if self._end is None:
+                return False
+            try:
+                self._end.sendall(json.dumps({"do": what, **details}).encode() + b"\n")
+            except OSError:
+                return False
+        return True
 
     def _read(self, end: socket.socket) -> None:
         try:
@@ -76,7 +92,7 @@ class AppLine:
             one.put({"error": NO_APP})
         self._hands.put(None)
 
-    def _tell(self) -> None:
+    def _pass_on(self) -> None:
         """On a thread of its own: stopping a job asks the app things too, and the thread that reads the answers must be free."""
         while (kind := self._hands.get()) is not None:
             if self.on_hands is not None:
@@ -89,6 +105,11 @@ class AppLine:
             return
         if said.get("event") == "hands":
             self._hands.put(str(said.get("kind") or ""))
+            return
+        if said.get("event") == "sound":
+            if self.on_sound is not None:
+                with contextlib.suppress(binascii.Error, ValueError, TypeError):
+                    self.on_sound(int(said.get("of")), base64.b64decode(said.get("pcm")))
             return
         with self._lock:
             answer = self._waiting.pop(said.get("id"), None)

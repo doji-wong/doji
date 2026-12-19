@@ -14,7 +14,9 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from doji_linux import desktop_service, guard, mcp_server
+from doji_linux import desktop_service, guard, mcp_server, run_gate
+from doji_linux.agent.automations import AutomationEngine, AutomationStore
+from doji_linux.agent.heuristic_planner import HeuristicAgentPlanner, parse_single_command
 from doji_linux.desktop_service import DesktopService
 from doji_linux.guard import Guard
 from doji_linux.linux import hyprland
@@ -40,6 +42,7 @@ class Base(unittest.TestCase):
         self.addCleanup(patcher.stop)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
         self.app = FakeMacApp()
         self.addCleanup(self.app.close)
         line = self.app.line
@@ -120,6 +123,20 @@ class WindowTests(Base):
         self.assertEqual(self.windows.resolve_window("chrome")["bundleID"], "Google Chrome")
         self.assertEqual(self.windows.resolve_window("browser")["bundleID"], "Google Chrome")
 
+    def test_an_automation_starts_when_an_app_opens(self) -> None:
+        store = AutomationStore(path=self.folder / "automations.json")
+        store.create({"prompt": "move it to the left", "trigger": {"type": "window_open", "match": "zoom"}})
+        ran: list[str] = []
+        engine = AutomationEngine(
+            store, runner=lambda p: ran.append(p["prompt"]) or {"ok": True, "summary": "Done."}, tier_predictor=lambda _p: "instant",
+            notifier=lambda *_a, **_k: None, every_window=self.desktop.hyprland.every_window,
+        )
+        self.assertEqual(engine.look_for_windows(), 0)
+        self.app.windows.append(window(9, "zoom.us", "Meeting", (0, 25, 300, 300), 2))
+        self.assertEqual([engine.look_for_windows(), engine.look_for_windows()], [1, 0])
+        engine.drain()
+        self.assertEqual(ran, ["move it to the left"])
+
     def test_moving_and_filling_the_screen_and_back(self) -> None:
         before = self.windows.resolve_window("notes")["frameAppKit"]
         self.desktop.toggle_fullscreen("notes")
@@ -130,6 +147,22 @@ class WindowTests(Base):
     def test_spaces_can_t_be_switched_and_doji_says_why(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "Spaces"):
             self.desktop.switch_workspace("2")
+
+    def test_what_the_user_says_to_omarchy_works_here_too(self) -> None:
+        planner, started = HeuristicAgentPlanner(self.desktop), []
+        with patch.object(self.windows, "launch_command", started.append):
+            for said, summary in {
+                "open spotlight": "Opened Spotlight.", "lock my screen": "Locked the screen.", "take a screenshot": "Started a screenshot. Pick what to capture.",
+                "open launcher": "Opened the list of apps.",
+            }.items():
+                self.assertEqual(planner.run(said)["summary"], summary)
+        self.assertEqual(self.app.keys, ["cmd+space", "ctrl+cmd+q"])
+        self.assertEqual(started, ["open -a Screenshot", "open -a Launchpad || open -a Apps"])
+        for said in ("open theme menu", "omarchy menu"):  # there is no such thing on a Mac
+            self.assertNotEqual(getattr(parse_single_command(said), "intent", ""), "omarchy_action", said)
+        self.app.allowed["control"] = False
+        self.hands._pointer._looked = self.hands._keyboard._looked = (False, float("-inf"))
+        self.assertFalse(self.desktop.trigger_omarchy_action("lock")["ok"])  # it must not say that it is locked
 
     def test_without_permission_files_still_work_and_the_screen_says_why(self) -> None:
         self.app.allowed["control"] = False
@@ -238,6 +271,56 @@ class HandTests(Base):
         self.assertTrue(said.wait(1.5))
         self.assertEqual(seen, ["click"])
         self.assertEqual([d["on"] for d in self.app.did("watch")], [True, False])
+
+
+class WithTheUserTests(Base):
+    """Guides and games: the app shows where something is, and says what the user's hands do."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for module, name, value in ((run_gate, "STEP_REST", {"click": 0.05}), (run_gate, "TURN_REST", {"click": 0.05}), (desktop_service, "TURN_SETTLE_SECONDS", 0.02)):
+            patcher = patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.gate = self.desktop.gate
+        MacTakeover(self.app.line, self.gate.user_input, self.gate.stop).start()
+        self.shown: list[dict] = []
+        emit = self.desktop.cursor.emit
+        self.desktop.cursor.emit = lambda kind, **fields: (self.shown.append({"type": kind, **fields}), emit(kind, **fields))[1]  # type: ignore[method-assign]
+
+    def user(self, *touches: str, first=lambda: None) -> None:
+        def act() -> None:
+            while not self.gate.showing:
+                time.sleep(0.005)
+            first()
+            for kind in touches:
+                self.app.touch(kind)
+
+        threading.Thread(target=act, daemon=True).start()
+
+    def test_a_guide_points_in_points_and_waits_for_the_click(self) -> None:
+        self.app.windows[0].update(at=[100, 50], size=[3200, 1600])  # the picture is half as big
+        with self.gate.run("how do I save this?", can_look=True):
+            self.desktop.get_window_state("notes")
+            self.user("mouse", "click", "release")
+            answer = self.desktop.point_at("Click Save", window_ref="notes", x=200, y=100, width=40, height=20)
+        self.assertEqual((answer["ok"], answer["user"]), (True, "done"))
+        shown = [e for e in self.shown if e["type"].startswith("point")]
+        self.assertEqual([e["type"] for e in shown], ["point", "point_end"])
+        self.assertEqual(shown[0]["frame"], {"x": 460, "y": 230, "width": 80, "height": 40})
+        self.assertEqual(self.app.did("down") + self.app.did("press"), [])  # only the user acts
+
+    def test_a_game_goes_on_when_the_user_has_moved(self) -> None:
+        def move() -> None:
+            self.app.COLORS = {1: (250, 250, 250), 2: (200, 0, 0)}
+
+        with self.gate.run("play chess with me", can_look=True) as run:
+            self.desktop.get_window_state("notes")
+            self.user("click", "release", "mouse", "click", "release", first=move)
+            answer = self.desktop.your_turn("Your turn", window_ref="notes", x=150, y=150, width=200, height=200)
+            self.assertTrue(run.sharing)
+            self.assertFalse(self.gate.paused)
+        self.assertEqual((answer["ok"], answer["user"]), (True, "done"))
 
 
 class ElementTests(Base):

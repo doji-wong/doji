@@ -34,6 +34,7 @@ cat >"$app/Contents/Info.plist" <<X
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSMicrophoneUsageDescription</key><string>Doji listens while you hold Control, Option and S. The sound stays on this Mac; your agent gets only the words.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Doji sorts and changes files here when you ask it to, and copies them first so you can undo it.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Doji sorts and changes files here when you ask it to, and copies them first so you can undo it.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Doji sorts and changes files here when you ask it to, and copies them first so you can undo it.</string>

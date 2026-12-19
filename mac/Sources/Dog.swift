@@ -102,9 +102,12 @@ struct Dog: View, Animatable {
 
 /// The dog in its blue disc. How it holds its head says what Doji is doing (docs/DESIGN.md); at rest nothing moves.
 struct Mark: View {
-    enum Mood { case rest, working, paused, asking, failed }
+    enum Mood { case rest, listening, working, paused, asking, failed }
     var mood: Mood
     var perks: Int            // goes up by one when both ears should go up for a moment
+    @ObservedObject var voice: Loudness
+    var size = 46.0
+    var looks = CGPoint.zero  // at rest, -1 to 1 each way
     @State private var ears = 0.0
     @State private var glance = 0.0
     @State private var blink = 0.0
@@ -112,7 +115,9 @@ struct Mark: View {
 
     private var pose: Pose {
         switch mood {
-        case .rest, .working: return Pose()
+        case .rest: return Pose(lookX: looks.x, lookY: looks.y)
+        case .working: return Pose()
+        case .listening: return Pose(tilt: -5, standing: -4 - 8 * voice.level, folded: 8 + 18 * voice.level)
         case .paused: return Pose(standing: 14, folded: -5, lid: 1)
         case .asking: return Pose(tilt: 9, folded: 12, lookX: 0.4, lookY: -0.5)
         case .failed: return Pose(tilt: -3, standing: 17, folded: -5, lookY: 0.7, lid: 0.3)
@@ -123,8 +128,10 @@ struct Mark: View {
         Circle().fill(mood == .paused ? Look.asleep : Look.blue)
             .overlay { Dog(pose: pose + Pose(standing: -9 * ears, folded: 20 * ears, lookX: glance, lid: blink)) }
             .animation(still ? nil : .easeOut(duration: Look.arrive), value: mood)
-            .background { if mood == .working { Glow(still: still).frame(width: 96, height: 96) } }
-            .frame(width: 46, height: 46)
+            .animation(still ? nil : .easeOut(duration: Look.arrive), value: looks)
+            .animation(still ? nil : .easeOut(duration: 0.09), value: voice.level)
+            .background { if mood == .working || mood == .listening { Glow(still: still, level: mood == .listening ? voice.level : nil, size: size * 2.1).frame(width: size * 2.1, height: size * 2.1) } }
+            .frame(width: size, height: size)
             .onChange(of: perks) { perk() }
             .task(id: mood) { await watch() }
     }
@@ -161,9 +168,12 @@ struct Mark: View {
     }
 }
 
-/// The soft light around the mark while Doji works. The system moves it, so the app has nothing to do meanwhile.
+/// The soft light around the mark while Doji works, and while it listens as strong as the voice. At work the system moves it, so
+/// the app has nothing to do meanwhile.
 struct Glow: NSViewRepresentable {
     var still: Bool
+    var level: Double?
+    var size: Double
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView(), light = CAGradientLayer()
@@ -175,9 +185,20 @@ struct Glow: NSViewRepresentable {
         let blue = NSColor(Look.blue)
         light.colors = [0, 0.7, 0.25, 0].map { blue.withAlphaComponent($0).cgColor }
         light.locations = [0.44, 0.46, 0.68, 1]
-        light.frame = CGRect(x: 0, y: 0, width: 96, height: 96)
-        light.opacity = 0.7
-        if !still {
+        light.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        view.layer?.addSublayer(light)
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let light = view.layer?.sublayers?.first else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(still ? 0 : 0.09)
+        light.opacity = level.map { Float(0.35 + 0.65 * $0) } ?? 0.7
+        CATransaction.commit()
+        if level != nil || still { light.removeAnimation(forKey: "pulse") }
+        else if light.animation(forKey: "pulse") == nil {
             let pulse = CABasicAnimation(keyPath: "opacity")
             (pulse.fromValue, pulse.toValue) = (0.45, 1)
             pulse.duration = 0.8
@@ -186,10 +207,7 @@ struct Glow: NSViewRepresentable {
             pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             light.add(pulse, forKey: "pulse")
         }
-        view.layer?.addSublayer(light)
-        return view
     }
-    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 /// Doji's own values. Everything else is the Mac's: its colors, its font, light or dark.
@@ -198,6 +216,6 @@ enum Look {
     static let ink = Color(red: 0x17 / 255, green: 0x15 / 255, blue: 0x14 / 255)
     static let asleep = Color(red: 0x7F / 255, green: 0x88 / 255, blue: 0x94 / 255)
     static let title = 14.0, body = 13.0, small = 11.0
-    static let arrive = 0.18, leave = 0.12
+    static let arrive = 0.18, leave = 0.12, fly = 0.32
     static let radius = 12.0
 }

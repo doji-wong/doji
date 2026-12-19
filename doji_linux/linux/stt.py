@@ -3,7 +3,7 @@
 press() and release() are the talk key: hold it while talking, or tap it and Doji listens until the
 user pauses. The microphone is open only that long, a minute at most. The sound stays in memory and is
 gone once it is words. stt_worker.py does the listening in its own process, so the speech model takes
-no memory while nobody talks.
+no memory while nobody talks. On a Mac Doji's app holds the microphone (mac/microphone.py).
 
 Whoever shows this gets `voice` events: listening, level (0 to 1), hearing, words, nothing, failed,
 cancelled.
@@ -23,9 +23,9 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Protocol
 
-from ..branding import script_command, stt_runtime_dir
+from ..branding import IS_MAC, script_command, stt_runtime_dir
 
 SAMPLE_RATE = 16000
 _BYTES_PER_SECOND = SAMPLE_RATE * 2
@@ -57,6 +57,11 @@ NO_MICROPHONE = "Doji can't find a microphone. Plug one in, or choose it in Omar
 MUTED = "The microphone is muted or silent. Turn it on and try again."
 NOTHING_HEARD = "Doji didn't hear any words."
 NO_WORDS = f"Doji couldn't turn that into words. Try again. If it keeps happening, run {SET_UP}"
+if IS_MAC:  # its app runs the script
+    SET_UP = ""
+    NOT_SET_UP = "Talking isn't set up yet. Click the dog in the menu bar with the right button and choose Talk to Doji."
+    NO_MICROPHONE = "Doji can't find a microphone. Plug one in, or choose it in System Settings, Sound."
+    NO_WORDS = "Doji couldn't turn that into words. Try again."
 
 _WORKER_SCRIPT = Path(__file__).resolve().with_name("stt_worker.py")
 
@@ -104,6 +109,35 @@ def recorder_command() -> list[str] | None:
     if shutil.which("arecord"):
         return ["arecord", "-q", "-t", "raw", "-r", str(SAMPLE_RATE), "-c", "1", "-f", "S16_LE"]
     return None
+
+
+class Microphone(Protocol):
+    """What a recording is read from, until it is closed."""
+
+    trouble: str  # why there is no sound, once that is known
+
+    def fileno(self) -> int: ...
+
+    def close(self) -> None: ...
+
+
+class Recorder:
+    """A program that writes what it hears to its output."""
+
+    trouble = ""
+
+    def __init__(self, command: list[str]) -> None:
+        self._process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def fileno(self) -> int:
+        assert self._process.stdout is not None
+        return self._process.stdout.fileno()
+
+    def close(self) -> None:
+        self._process.kill()
+        self._process.wait()
+        if self._process.stdout is not None:
+            self._process.stdout.close()
 
 
 def decibels(pcm: bytes) -> float:
@@ -257,6 +291,7 @@ class SpeechInput:
         *,
         runtime_dir: Path | None = None,
         recorder: Callable[[], list[str] | None] = recorder_command,
+        microphone: Callable[[], Microphone] | None = None,  # opened in another way than with a program
         worker_command: list[str] | None = None,
         max_seconds: float = MAX_SECONDS,
         answer_seconds: float = ANSWER_SECONDS,
@@ -264,6 +299,7 @@ class SpeechInput:
         self._runtime_dir = runtime_dir
         self.connect(lambda kind, **fields: None)
         self._recorder = recorder
+        self._microphone = microphone
         self._worker_command = worker_command
         self._max_seconds = max_seconds
         self._worker = SpeechWorker(self._command, answer_seconds)
@@ -306,15 +342,22 @@ class SpeechInput:
         command = self._command()
         return os.access(command[0], os.X_OK) and Path(command[3]).is_file()
 
+    def _opens(self) -> tuple[str, Callable[[], Microphone]] | None:
+        """What records here, by name, and how to start it."""
+        if self._microphone is not None:
+            return "Doji", self._microphone
+        command = self._recorder()
+        return (command[0], lambda: Recorder(command)) if command else None
+
     def status(self) -> dict[str, Any]:
-        installed, recorder = self.installed(), self._recorder()
+        installed, records = self.installed(), self._opens()
         return {
-            "ready": installed and recorder is not None,
+            "ready": installed and records is not None,
             "model": str(self._setup().get("model") or "") if installed else "",
             "languages": self.languages(),
-            "recorder": recorder[0] if recorder else None,
-            "setupHint": None if installed and recorder else (NO_RECORDER if installed else NOT_SET_UP),
-            "fix": None if installed and recorder else (ADD_RECORDER if installed else SET_UP),
+            "recorder": records[0] if records else None,
+            "setupHint": None if installed and records else (NO_RECORDER if installed else NOT_SET_UP),
+            "fix": None if installed and records else (ADD_RECORDER if installed else SET_UP),
         }
 
     # -- listening --------------------------------------------------------------------
@@ -325,16 +368,15 @@ class SpeechInput:
             return self._now is not None
 
     def start(self, hands_free: bool = False) -> tuple[bool, str]:
-        status = self.status()
-        command = self._recorder()
-        if not status["ready"] or command is None:
+        status, records = self.status(), self._opens()
+        if not status["ready"] or records is None:
             return False, str(status["setupHint"])
         with self._lock:
             if self._now is not None:
                 return True, "Doji is listening already."
             current = self._now = Recording(hands_free)
         self._before()
-        threading.Thread(target=self._listen, args=(current, command), name="doji-listen", daemon=True).start()
+        threading.Thread(target=self._listen, args=(current, records[1]), name="doji-listen", daemon=True).start()
         threading.Thread(target=self._worker.load, name="doji-speech-load", daemon=True).start()
         return True, "Doji is listening."
 
@@ -382,9 +424,9 @@ class SpeechInput:
     def _tell(self, state: str, **more: Any) -> None:
         self._emit("voice", state=state, **more)
 
-    def _listen(self, current: Recording, command: list[str]) -> None:
+    def _listen(self, current: Recording, open_it: Callable[[], Microphone]) -> None:
         try:
-            trouble = self._record(current, command)
+            trouble = self._record(current, open_it)
             if current.cancelled.is_set():
                 return
             if trouble:
@@ -415,12 +457,11 @@ class SpeechInput:
             self._now = None
         self._tell(state, **more)
 
-    def _record(self, current: Recording, command: list[str]) -> str:
+    def _record(self, current: Recording, open_it: Callable[[], Microphone]) -> str:
         """Record until the key is let go. Returns what went wrong, if anything."""
         chunk = int(_BYTES_PER_SECOND * CHUNK_SECONDS)
         pauses, started, loudest = PauseFinder(), time.monotonic(), -100.0
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-        assert process.stdout is not None
+        microphone = open_it()
         let_go: float | None = None
         done = 0  # how much of the sound has been looked at
         early = False  # the words so far are being worked out
@@ -436,14 +477,14 @@ class SpeechInput:
                         break
                 if len(current.sound) >= self._max_seconds * _BYTES_PER_SECOND:
                     break
-                if not select.select([process.stdout], [], [], 0.05)[0]:
+                if not select.select([microphone], [], [], 0.05)[0]:
                     if not current.sound and now - started > FIRST_SOUND_SECONDS:
                         return NO_MICROPHONE
                     continue
-                got = os.read(process.stdout.fileno(), chunk)
+                got = os.read(microphone.fileno(), chunk)
                 if not got:
                     if not current.sound:
-                        return NO_MICROPHONE
+                        return microphone.trouble or NO_MICROPHONE
                     break
                 current.sound += got
                 while len(current.sound) - done >= chunk:
@@ -461,6 +502,4 @@ class SpeechInput:
                         early = False
             return MUTED if current.sound and loudest <= -99 else ""
         finally:
-            process.kill()
-            process.wait()
-            process.stdout.close()
+            microphone.close()

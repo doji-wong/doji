@@ -18,6 +18,7 @@ import SwiftUI
     @Published private(set) var perks = 0
     @Published private(set) var chosen = 0            // the button the keyboard is on
     @Published var spot = Rules.Spot.center
+    @Published private(set) var makingRoom: Rules.Spot?   // another spot, as long as Doji points at something under this one
     @Published var hovered = false { didSet { if hovered != oldValue { wait() } } }
 
     let service: Service
@@ -32,27 +33,34 @@ import SwiftUI
         service.companion = self
     }
 
+    var at: Rules.Spot { makingRoom ?? spot }
+    var listening: Bool { service.voiceState == "listening" }
+    var talking: Bool { !service.voiceState.isEmpty }   // or its words are being written down
+    var typing: Bool { fieldOpen && !talking }
     var running: Bool { service.running }
     var paused: Bool { service.runState == "paused" }
     var showing: Bool { service.runState == "showing" }
     var yielding: Bool { service.runState == "waiting" }
     var asking: Bool { cardOpen && card.waits }
-    var pillShown: Bool { fieldOpen || running }
+    var pillShown: Bool { fieldOpen || running || talking }
     var shown: Bool { pillShown || cardOpen }
     var buttons: [Card.Button] { card.buttons(words) }
     var mood: Mark.Mood {
-        if paused { return .paused }
+        if paused, !talking { return .paused }
+        if listening { return .listening }
         if asking { return .asking }
-        if running && !yielding && !showing { return .working }
+        if talking || running && !yielding && !showing { return .working }
         return cardOpen && card.kind == .failure ? .failed : .rest
     }
     var pill: String {
-        paused ? words.t("pill.paused") : showing ? words.t("pill.yourTurn") : yielding ? words.t("pill.waiting") : task.isEmpty ? words.t("pill.working") : task
+        if talking { return words.t(listening ? "pill.listening" : "pill.hearing") }
+        return paused ? words.t("pill.paused") : showing ? words.t("pill.yourTurn") : yielding ? words.t("pill.waiting") : task.isEmpty ? words.t("pill.working") : task
     }
     var selected: Int { fieldOpen ? Int(context?.number("selectionChars") ?? 0) : 0 }
     var chips: [String] {
         var list: [String] = []
         if fieldOpen, let context { list.append([context.text("app"), context.text("title")].filter { !$0.isEmpty }.joined(separator: "  ·  ")) }
+        if talking { return list }
         if paused { list.append(service.pauseReason) }
         else if running, !fieldOpen, !showing, seconds >= 8 {
             let time = Rules.elapsed(seconds)
@@ -105,7 +113,7 @@ import SwiftUI
     func askFirst(_ question: [String: Any]?) {
         let open = cardOpen && card.kind == .question
         guard let question, !question.text("id").isEmpty else {
-            if open, ![Companion.folders, Companion.screen].contains(card.questionId) { endQuestion() }
+            if open, !Companion.own.contains(card.questionId) { endQuestion() }
             return
         }
         if open, card.questionId == question.text("id") { return }
@@ -118,9 +126,9 @@ import SwiftUI
         show(new)
     }
 
-    // MARK: the folders macOS guards
+    // MARK: what the user allows
 
-    private static let folders = "folders"
+    private static let folders = "folders", screen = "screen", talk = "talk", microphone = "microphone", own = [folders, screen, talk, microphone]
 
     /// When Doji starts, until the user has answered each once.
     func welcome() {
@@ -135,7 +143,6 @@ import SwiftUI
         show(new)
     }
 
-    private static let screen = "screen"
     private var allowing: Timer?
 
     func askForScreen() {
@@ -161,6 +168,65 @@ import SwiftUI
             }
         }
     }
+
+    func askForTalking() {
+        var new = Card(kind: .question, text: words.t("mac.talkSetUp"))
+        new.questionId = Companion.talk
+        new.detail = words.t("mac.talkWhy")
+        new.yes = words.t("mac.setUp")
+        show(new)
+    }
+
+    // MARK: talking (the core listens, see doji_linux/linux/stt.py)
+
+    private var spoken = "", meaning = "", sending: Timer?
+
+    /// The talk key went down, or came up.
+    func talk(_ down: Bool) {
+        if !service.baseURL.isEmpty, !service.canTalk { if down { askForTalking() }; return }
+        service.listen(down ? "press" : "release")
+    }
+    /// Without a key to hold: it listens until the user pauses.
+    func talkFreely() {
+        if !service.baseURL.isEmpty, !service.canTalk { askForTalking() } else { service.listen("handsFree") }
+    }
+
+    func listen() {
+        steppedIn()
+        // An answer may be what the user talks about; a failure is over.
+        if card.kind == .failure || card.kind == .note { cardOpen = false }
+        setFocus(true)
+    }
+
+    /// The words show in the field and are sent a moment later, unless the user steps in: typing or a click keeps them there,
+    /// Return sends them at once, Esc throws them away.
+    func heard(_ text: String, means: String) {
+        let typed = fieldOpen && !field.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        fieldOpen = true
+        field = typed ? field + (field.last?.isWhitespace == true ? "" : " ") + text : text
+        (spoken, meaning) = typed ? ("", "") : (text, means)
+        setFocus(true)
+        window?.caretToEnd()
+        // With a question open, words that don't answer it wait for the user.
+        guard !typed, !means.isEmpty || !asking else { return }
+        sending = Timer.scheduledTimer(withTimeInterval: Rules.sendSeconds(text), repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.submit() } }
+    }
+
+    /// It ended without words.
+    func unheard() { if !fieldOpen { setFocus(false) } }
+
+    func couldNotListen(_ why: String) {
+        if Microphone.allowed == .notDetermined { note(why); return }   // macOS is asking about it now
+        guard [.denied, .restricted].contains(Microphone.allowed) else { fail(why); return }
+        var new = Card(kind: .question, text: words.t("mac.microphone"))
+        new.questionId = Companion.microphone
+        new.detail = why
+        new.yes = words.t("mac.openSettings")
+        show(new)
+    }
+
+    func steppedIn() { sending?.invalidate(); sending = nil }
+    func edited() { if field != spoken { steppedIn() } }
 
     private func endQuestion() {
         if !fieldOpen { setFocus(false) }
@@ -202,6 +268,7 @@ import SwiftUI
 
     /// The hotkey, or a click on the mark. Goes to what needs an answer first, else to the field.
     func summon() {
+        if talking { service.listen("cancel"); return }
         if focused { leave(done: true); return }
         if asking || paused || showing { fieldOpen = false; setFocus(true) } else { openField() }
     }
@@ -231,6 +298,7 @@ import SwiftUI
 
     /// Give the keyboard back. `done` also puts away the card, unless it waits for an answer, and the typed words.
     func leave(done: Bool) {
+        steppedIn()
         fieldOpen = false
         if done { field = ""; context = nil }
         if done, !asking { cardOpen = false }
@@ -238,6 +306,7 @@ import SwiftUI
     }
 
     func back() {
+        if talking { service.listen("cancel"); return }
         let toQuestion = asking && fieldOpen
         if asking, !fieldOpen { decide(false) }
         leave(done: true)
@@ -245,6 +314,18 @@ import SwiftUI
     }
 
     func submit() {
+        let answer = field == spoken ? meaning : ""
+        meaning = ""
+        if !answer.isEmpty {
+            leave(done: true)
+            switch answer {
+            case "stop": service.cancel()
+            case "resume": service.resume()
+            case "next": service.next()
+            default: if asking { decide(answer == "yes") }
+            }
+            return
+        }
         let prompt = field.trimmingCharacters(in: .whitespacesAndNewlines)
         let about = context
         guard !prompt.isEmpty || about != nil else { return }
@@ -284,6 +365,14 @@ import SwiftUI
                 if yes { allowScreen() }
                 return
             }
+            if was.questionId == Companion.talk {
+                if yes { service.setUpTalking(); Microphone.ask() }
+                return
+            }
+            if was.questionId == Companion.microphone {
+                if yes, let page = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") { NSWorkspace.shared.open(page) }
+                return
+            }
             service.answer(was.questionId, yes)
             return
         }
@@ -304,13 +393,23 @@ import SwiftUI
         }
     }
 
-    func stop() { setFocus(false); service.cancel() }
+    func stop() {
+        if talking { service.listen("cancel"); return }
+        setFocus(false)
+        service.cancel()
+    }
     /// Resume when it is paused, Next while Doji shows something.
     func goOn() { setFocus(false); paused ? service.resume() : service.next() }
 
     /// A key while Doji has the keyboard. False: it goes on to the field.
     func key(_ event: NSEvent) -> Bool {
         let command = event.modifierFlags.contains(.command)
+        if talking {   // nothing else has a meaning now, least of all the keys that are held down
+            if event.keyCode == 53 || command && event.charactersIgnoringModifiers == "." { service.listen("cancel") }
+            else if listening, [36, 76].contains(event.keyCode) { service.listen("finish") }
+            return true
+        }
+        steppedIn()
         switch (event.keyCode, event.charactersIgnoringModifiers ?? "") {
         case (53, _): back()                                                   // Esc
         case (_, ",") where command: leave(done: true); openControlPanel("settings")
@@ -328,7 +427,15 @@ import SwiftUI
         return true
     }
 
+    /// Doji points at this; nothing: it is done. From the top left of the first screen.
+    func makeRoom(for target: CGRect?) {
+        let area = window?.area ?? .zero
+        let new = target.flatMap { Rules.makeRoom(for: $0.offsetBy(dx: -area.minX, dy: -area.minY), at: spot, width: area.width) }
+        if new != makingRoom { makingRoom = new }
+    }
+
     func dropped(at center: Double, width: Double) {
+        makingRoom = nil
         let new = Rules.spot(dropped: center, width: width)
         if new != spot { spot = new; service.save(["companionPosition": new.rawValue]) }
     }

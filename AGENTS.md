@@ -24,8 +24,9 @@ request through a fast path or a coding-agent CLI; QML draws the UI.
   - `private_mode.py`: the agent sees and uses one app only. It limits what `hyprland.py`, `screenshot.py` and `atspi.py` give
     out, and `action_log.py` asks it before each step. Anything new that can reach a model (a title, text, a picture) has to go
     through those, or ask `privacy.only()`; `tests_linux/test_private_mode.py` tries every route.
-  - `mac/`: what only macOS does, so far opening apps and files, the trash and the terminal's PATH (the plan and what is missing:
-    `docs/ideas/macos.md`). `IS_MAC` in `branding.py` chooses; `clones.py` makes instant copies on both. What the prompts say
+  - `mac/`: what stands in for `linux/` on a Mac (the plan and what is missing: `docs/ideas/macos.md`). macOS gives its
+    permissions only to Doji's app, so `windows.py`, `pictures.py`, `elements.py`, `hands.py`, `microphone.py` and the sounds ask
+    it over `app_line.py`. `IS_MAC` in `branding.py` chooses; `clones.py` makes instant copies on both. What the prompts say
     differently there is `ON_A_MAC` in `prompt_library.py`: change it with the sentence it replaces.
   - `linux/`: wrappers for hyprctl, grim, AT-SPI, TTS. `virtual_pointer.py` and
     `virtual_keyboard.py` are Doji's own mouse and keyboard (wtype/ydotool are fallbacks).
@@ -53,11 +54,14 @@ request through a fast path or a coding-agent CLI; QML draws the UI.
   - Shared with the web panel, so a change shows in both: `i18n/en.json` (words), `settings.json` (every setting and how it is
     shown) and `panel.js` (logic).
 - `mac/`: Doji's Mac app in Swift, the counterpart of `qml/`: `Service.swift` starts the daemon and talks to it, `Companion.swift`
-  and `CompanionView.swift` are the dog, the pill and the card, `Windows.swift` their windows, `Rules.swift` what can be tested
-  without a screen. `mac/build.sh` builds it, `mac/test.sh` checks it (both on a Mac, with Apple's command line tools only), and
+  and `CompanionView.swift` are the dog, the pill and the card, `Windows.swift` their windows, `Overlay.swift` the blue edge
+  around the pointer and the dog that points, `Rules.swift` what can be tested without a screen. `Line.swift` answers what the
+  daemon asks, with `Desktop.swift`, `Elements.swift`, `Hands.swift` and `Voice.swift` (the microphone, the sounds).
+  `mac/build.sh` builds it, `mac/test.sh` checks it (both on a Mac, with Apple's command line tools only), and
   `Doji --draw <folder>` makes a picture of every state. It shares `qml/i18n/en.json`.
 - `tests_linux/`: the tests. `__init__.py` takes away the names of the running Wayland and Hyprland sessions, so no test can
-  reach the real desktop, and gives them settings of their own. `script/bench_speed.py` measures Doji's own speed offline (`docs/BENCHMARKS.md` is its output).
+  reach the real desktop, keeps them from making a sound, and gives them settings of their own. `script/bench_speed.py`
+  measures Doji's own speed offline (`docs/BENCHMARKS.md` is its output).
 - `assets/`: the logo and the sounds. `script/make_sounds.py` makes the sounds; don't add ones from elsewhere.
 
 README.md covers user-facing behaviour.
@@ -94,7 +98,7 @@ panel's files need only a reload of the page.
 - Desktop methods return a dict with `ok` and a plain-English `summary`.
 - Tests never touch the real desktop or a real agent: inject fakes (`MockHyprRunner` in
   `test_linux_bridge.py`, `QuietDesktop` in `test_action_log.py`, `fake_desktop.py`,
-  `fake_codex.py`, `fake_compositor.py`, `fake_voice.py`) and temp-dir stores. A test that calls
+  `fake_codex.py`, `fake_compositor.py`, `fake_voice.py`, `fake_mac_app.py`) and temp-dir stores. A test that calls
   `CodingAgentPlanner.run` must pass a temp `usage_ledger`, or it adds fake runs to the user's
   real usage.
 

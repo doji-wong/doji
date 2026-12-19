@@ -18,9 +18,15 @@ class LookInsideTests(unittest.TestCase):
         pid, master = pty.fork()
         if pid == 0:
             os.execvp(command[0], command)
-        self.addCleanup(os.close, master)
-        self.addCleanup(os.waitpid, pid, 0)
-        self.addCleanup(os.kill, pid, signal.SIGKILL)
+        def clean() -> None:
+            os.close(master)  # first, or macOS holds waitpid while the shell's output waits in the pty
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
+
+        self.addCleanup(clean)
         end = time.monotonic() + 5
         while not until(seen := look_inside(os.getpid())) and time.monotonic() < end:
             time.sleep(0.02)
@@ -33,7 +39,7 @@ class LookInsideTests(unittest.TestCase):
         self.assertFalse(seen.wants_password)
 
     def test_a_program_in_front_gets_the_text_itself(self) -> None:
-        seen = self.inside("sh", "-mc", "cat; true", until=lambda t: "cat" in t.programs)
+        seen = self.inside("sh", "-mic", "cat; true", until=lambda t: "cat" in t.programs)
         self.assertEqual((seen.programs, seen.at_prompt, seen.runs_commands), ({"cat"}, False, False))
 
     def test_a_hidden_prompt_wants_a_password(self) -> None:

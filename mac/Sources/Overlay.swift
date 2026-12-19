@@ -10,9 +10,13 @@ import SwiftUI
     private let arrow = CALayer(), edge = CALayer(), ring = CAShapeLayer(), frame = CALayer()
     private var resting: Timer?, closing: Timer?, following: Timer?
     private var shape = ""
+    private let guide = Guide(), dog: NSView, label: NSHostingView<GuideWords>
+    private var away = false          // the dog isn't at its own place
     private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init() {
+        dog = NSHostingView(rootView: GuideDog(guide: guide))
+        label = NSHostingView(rootView: GuideWords(text: ""))
         panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
@@ -26,6 +30,7 @@ import SwiftUI
         view.wantsLayer = true
         panel.contentView = view
 
+        edge.minificationFilter = .trilinear
         arrow.addSublayer(edge)
         ring.path = CGPath(ellipseIn: CGRect(x: -20, y: -20, width: 40, height: 40), transform: nil)
         (ring.fillColor, ring.strokeColor, ring.lineWidth, ring.opacity) = (nil, NSColor(Look.blue).cgColor, 2, 0)
@@ -36,30 +41,37 @@ import SwiftUI
         (blue.borderColor, blue.borderWidth, blue.name) = (NSColor(Look.blue).cgColor, 3, "blue")
         for layer in [light, blue] { frame.addSublayer(layer) }
         for layer in [frame, arrow] { layer.opacity = 0; view.layer?.addSublayer(layer) }
+        for one in [label, dog] { one.wantsLayer = true; one.alphaValue = 0; view.addSubview(one) }
+        dog.setFrameSize(NSSize(width: 100, height: 100))   // with room for its glow
     }
 
-    static let wide = 4.0
-    /// macOS draws its own pointer on top, so this is the same shape, a little bigger on every side: blue, with a thin light edge.
-    static func around(_ cursor: NSCursor) -> NSImage {
-        let image = cursor.image, size = NSSize(width: image.size.width + 2 * wide, height: image.size.height + 2 * wide)
-        func flat(_ color: NSColor) -> NSImage {
-            NSImage(size: image.size, flipped: false) { box in
-                image.draw(in: box)
-                color.set()
-                box.fill(using: .sourceIn)
-                return true
+    static let wide = 3.0, fine = 4.0
+    /// macOS draws its own pointer on top, so this is the same shape, a little bigger on every side: blue, with a hairline of light.
+    static func around(_ cursor: NSCursor) -> CGImage? {
+        let size = cursor.image.size, whole = CGRect(x: 0, y: 0, width: (size.width + 2 * wide) * fine, height: (size.height + 2 * wide) * fine)
+        var box = NSRect(x: 0, y: 0, width: size.width * fine, height: size.height * fine)
+        let w = Int(box.width), h = Int(box.height), colors = CGColorSpace(name: CGColorSpace.sRGB)!
+        func room(_ w: Int, _ h: Int) -> CGContext? {
+            CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: colors, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        }
+        guard w > 0, h > 0, let image = cursor.image.cgImage(forProposedRect: &box, context: nil, hints: nil), let flat = room(w, h), let canvas = room(Int(whole.width), Int(whole.height)) else { return nil }
+        box = NSRect(x: 0, y: 0, width: w, height: h)
+        flat.draw(image, in: box)
+        // Only what is solid: with the pointer's soft shadow the edge would be thicker below.
+        guard let drawn = flat.data?.assumingMemoryBound(to: UInt8.self), let from = CGDataProvider(data: Data((0..<w * h).map { drawn[$0 * 4 + 3] > 140 ? 255 : 0 }) as CFData),
+              let solid = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(),
+                                  provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        for (color, far) in [(NSColor.white, 1.9), (NSColor(Look.blue), 1.4)] {
+            canvas.setFillColor(color.cgColor)
+            for step in 0..<24 {
+                let turn = Double(step) / 24 * 2 * .pi
+                canvas.saveGState()
+                canvas.clip(to: box.offsetBy(dx: (wide + cos(turn) * far) * fine, dy: (wide + sin(turn) * far) * fine), mask: solid)
+                canvas.fill(whole)
+                canvas.restoreGState()
             }
         }
-        return NSImage(size: size, flipped: false) { _ in
-            for (color, far) in [(NSColor.white, 3.0), (NSColor(Look.blue), 2.2)] {
-                let one = flat(color)
-                for step in 0..<24 {
-                    let turn = Double(step) / 24 * 2 * .pi
-                    one.draw(at: NSPoint(x: wide + cos(turn) * far, y: wide + sin(turn) * far), from: .zero, operation: .sourceOver, fraction: 1)
-                }
-            }
-            return true
-        }
+        return canvas.makeImage()
     }
 
     /// The pointer moves between Doji's steps too, when the user takes the mouse, and it changes its shape over text.
@@ -69,18 +81,19 @@ import SwiftUI
         change(0) {
             if now != shape {
                 shape = now
-                let image = Self.around(cursor), sharp = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
-                (edge.contents, edge.contentsScale) = (image.layerContents(forContentsScale: sharp), sharp)
-                edge.frame = CGRect(x: -cursor.hotSpot.x - Self.wide, y: -cursor.hotSpot.y - Self.wide, width: image.size.width, height: image.size.height)
+                let size = cursor.image.size
+                edge.contents = Self.around(cursor)
+                edge.frame = CGRect(x: -cursor.hotSpot.x - Self.wide, y: -cursor.hotSpot.y - Self.wide, width: size.width + 2 * Self.wide, height: size.height + 2 * Self.wide)
             }
             arrow.position = CGPoint(x: at.x - panel.frame.minX, y: panel.frame.maxY - at.y)
         }
     }
 
-    /// The whole desktop, all screens: places are counted from the top left of the first one.
-    private func stretch() {
-        let all = NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
-        if panel.frame != all { panel.setFrame(all, display: false) }
+    /// The screen where this place is. macOS shows a window on one screen only.
+    private func stretch(over place: CGPoint) {
+        let at = NSPoint(x: place.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - place.y)
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(at, $0.frame, false) }) ?? NSScreen.screens.first else { return }
+        if panel.frame != screen.frame { panel.setFrame(screen.frame, display: false) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
     private func here(_ at: CGPoint) -> CGPoint { CGPoint(x: at.x - panel.frame.minX, y: at.y - ((NSScreen.screens.first?.frame.maxY ?? 0) - panel.frame.maxY)) }
@@ -95,7 +108,7 @@ import SwiftUI
     }
 
     func move(_ to: CGPoint, clicked: Bool) {
-        stretch()
+        stretch(over: to)
         follow()
         change(0) { arrow.position = here(to); arrow.opacity = 1 }
         if following == nil {
@@ -117,9 +130,9 @@ import SwiftUI
         tidy()
     }
 
-    /// Around the thing, not on it. It closes in on it once, so the eye finds it.
-    func outline(_ box: CGRect, seconds: Double) {
-        stretch()
+    /// Around the thing, not on it. It closes in on it once, so the eye finds it. Without seconds it stays until hideOutline().
+    func outline(_ box: CGRect, seconds: Double?) {
+        stretch(over: CGPoint(x: box.midX, y: box.midY))
         func lay(_ wide: Double) {
             let size = CGSize(width: box.width + 2 * wide, height: box.height + 2 * wide), at = here(box.origin)
             frame.frame = CGRect(origin: CGPoint(x: at.x - wide, y: at.y - wide), size: size)
@@ -131,9 +144,9 @@ import SwiftUI
         }
         change(0) { lay(26); frame.opacity = 0 }
         CATransaction.flush()
-        change(0.35) { lay(5); frame.opacity = 1 }
+        change(Look.fly) { lay(5); frame.opacity = 1 }
         closing?.invalidate()
-        closing = Timer.scheduledTimer(withTimeInterval: max(0.6, seconds), repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hideOutline() } }
+        if let seconds { closing = Timer.scheduledTimer(withTimeInterval: max(0.6, seconds), repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hideOutline() } } }
     }
 
     func hideOutline() {
@@ -147,8 +160,94 @@ import SwiftUI
             guard let self, self.arrow.opacity == 0 else { return }
             self.following?.invalidate()
             self.following = nil
-            guard self.frame.opacity == 0 else { return }
+            guard self.frame.opacity == 0, !self.away else { return }
             self.panel.orderOut(nil)
         }
+    }
+
+    // MARK: showing the user where something is
+
+    /// The dog leaves its place for the thing and stays next to it, with a few words. `home` is the middle of its own place.
+    func point(at box: CGRect, _ words: String, from home: CGPoint, pill: Rules.Spot) {
+        outline(box, seconds: nil)
+        let target = CGRect(origin: here(box.origin), size: box.size)
+        label.rootView = GuideWords(text: words)
+        let place = Pointing(at: target, words: label.fittingSize, on: panel.frame.size, pill: pill)
+        if !away {
+            away = true
+            dog.setFrameOrigin(middle(here(home)))
+            dog.alphaValue = 1
+        }
+        (guide.working, guide.looks) = (false, place.looks)
+        guide.perks += 1
+        glide(to: middle(CGPoint(x: place.dog.midX, y: place.dog.midY)))
+        label.alphaValue = 0
+        label.frame = place.words
+        fade(1, after: still ? 0 : Look.arrive)   // the dog gets there first
+    }
+
+    /// The user did it. The dog waits there for the next step.
+    func pointed() {
+        hideOutline()
+        fade(0, after: 0)
+        if away { (guide.working, guide.looks) = (true, .zero) }
+    }
+
+    /// Back to its own place, and then it is there again.
+    func goHome(to home: CGPoint, _ there: @escaping () -> Void) {
+        guard away else { return there() }
+        hideOutline()
+        fade(0, after: 0)
+        (guide.working, guide.looks) = (false, .zero)
+        glide(to: middle(here(home)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + (still ? 0 : Look.fly)) { [weak self] in
+            there()
+            self?.dog.alphaValue = 0
+            self?.away = false
+            self?.tidy()
+        }
+    }
+
+    private func middle(_ at: CGPoint) -> NSPoint { NSPoint(x: at.x - dog.frame.width / 2, y: at.y - dog.frame.height / 2) }
+    private func glide(to place: NSPoint) {
+        NSAnimationContext.runAnimationGroup { how in
+            how.duration = still ? 0 : Look.fly
+            how.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            dog.animator().setFrameOrigin(place)
+        }
+    }
+    private var fading = 0
+    private func fade(_ to: Double, after: Double) {
+        fading += 1
+        let mine = fading
+        DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in
+            guard let self, mine == self.fading else { return }
+            NSAnimationContext.runAnimationGroup { how in
+                how.duration = self.still ? 0 : Look.leave
+                self.label.animator().alphaValue = to
+            }
+        }
+    }
+}
+
+/// What the dog does while it points.
+@MainActor private final class Guide: ObservableObject {
+    @Published var working = false
+    @Published var looks = CGPoint.zero
+    @Published var perks = 0
+    let voice = Loudness()
+}
+
+private struct GuideDog: View {
+    @ObservedObject var guide: Guide
+    var body: some View { Mark(mood: guide.working ? .working : .rest, perks: guide.perks, voice: guide.voice, size: Pointing.size, looks: guide.looks).frame(width: 100, height: 100) }
+}
+
+private struct GuideWords: View {
+    var text: String
+    private var wide: Double { min(320, ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: Look.title)]).width) + 1) }
+    var body: some View {
+        Text(text).font(.system(size: Look.title)).frame(width: wide, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.vertical, 7).background(Glass(radius: 15))
     }
 }

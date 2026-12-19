@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 import socket
 import threading
@@ -37,16 +39,23 @@ class FakeMacApp:
         self.focused: dict[str, Any] = {}
         self.playing = False
         self.corrects = False  # the caret is in a text area of a Mac app
+        self.no_microphone = ""  # why it doesn't open
         self.at = {"x": 10.0, "y": 10.0}
         self.done: list[dict[str, Any]] = []
         self.line = AppLine(theirs)
         threading.Thread(target=self._serve, daemon=True).start()
 
     def close(self) -> None:
-        self._end.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(OSError):  # twice is fine
+            self._end.shutdown(socket.SHUT_RDWR)
 
     def touch(self, kind: str) -> None:
         self._end.sendall(json.dumps({"event": "hands", "kind": kind}).encode() + b"\n")
+
+    def hear(self, sound: bytes, recording: int | None = None) -> None:
+        """The microphone heard this, in the recording that is on."""
+        number = self.did("listen")[-1]["of"] if recording is None else recording
+        self._end.sendall(json.dumps({"event": "sound", "of": number, "pcm": base64.b64encode(sound).decode()}).encode() + b"\n")
 
     def did(self, what: str) -> list[dict[str, Any]]:
         return [d for d in self.done if d["do"] == what]
@@ -64,6 +73,8 @@ class FakeMacApp:
             for line in lines:
                 asked = json.loads(line)
                 self.done.append(asked)
+                if "id" not in asked:
+                    continue  # only told
                 try:
                     self._end.sendall(json.dumps({**self._answer(asked), "id": asked["id"]}).encode() + b"\n")
                 except OSError:
@@ -83,6 +94,12 @@ class FakeMacApp:
             return {"text": self.clipboard}
         if what == "playing":
             return {"on": self.playing}
+        if what == "everyWindow":
+            numbers = [int(w["address"], 16) for w in self.windows]
+            return {"newest": max(numbers, default=0) + 1, "windows": [
+                {"number": n, "class": w["class"], "title": w["title"], "shown": w["visible"]} for n, w in zip(numbers, self.windows)]}
+        if what == "listen":
+            return {"error": self.no_microphone} if self.no_microphone else {"ok": True}
         if what in ("watch", "copy", "keepClipboard", "returnClipboard"):
             return {"ok": True}
         if not self.allowed["control"]:

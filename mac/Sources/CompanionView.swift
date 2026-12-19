@@ -8,7 +8,7 @@ struct CompanionView: View {
     @FocusState private var inField: Bool
     @Environment(\.accessibilityReduceMotion) private var still
 
-    private var side: HorizontalAlignment { model.spot == .left ? .leading : model.spot == .right ? .trailing : .center }
+    private var side: HorizontalAlignment { model.at == .left ? .leading : model.at == .right ? .trailing : .center }
 
     var body: some View {
         VStack(alignment: side, spacing: 7) {
@@ -32,12 +32,15 @@ struct CompanionView: View {
         .opacity(model.shown ? 1 : 0)
         .animation(still ? nil : .easeOut(duration: model.shown ? Look.arrive : Look.leave), value: model.cardOpen)
         .animation(still ? nil : .easeOut(duration: Look.leave), value: model.shown)
-        .onChange(of: model.focused && model.fieldOpen, initial: true) { _, now in inField = now }
+        .onChange(of: model.focused && model.typing, initial: true) { _, now in inField = now }
+        .onChange(of: model.field) { model.edited() }
         .onChange(of: model.running) { model.changed() }
     }
 
     private var mark: some View {
-        Mark(mood: model.mood, perks: model.perks)
+        Mark(mood: model.mood, perks: model.perks, voice: service.loudness)
+            .opacity(service.dogAway ? 0 : 1)   // there is one dog, and it is next to what it points at (Overlay.swift)
+            .transaction { if service.dogAway { $0.animation = nil } }
             .contentShape(Circle())
             .onHover { model.hovered = $0 }
             .onTapGesture { model.summon() }
@@ -51,23 +54,27 @@ struct CompanionView: View {
 
     private var pill: some View {
         HStack(spacing: 10) {
-            if model.fieldOpen {
-                TextField(model.context?.text("defaultQuestion") ?? model.words.t("field.placeholder"), text: $model.field)
+            if model.typing {
+                TextField(model.context?.text("defaultQuestion") ?? model.words.t(service.canTalk ? "field.talkOrType" : "field.placeholder"), text: $model.field)
                     .textFieldStyle(.plain).focused($inField)
                     .frame(width: min(400, max(210, width(model.field, Look.title) + 12)))
                     .accessibilityLabel(model.words.t("field.name"))
             } else {
                 Text(model.pill).lineLimit(1).truncationMode(.tail).frame(maxWidth: 320).fixedSize()
-                if model.paused || model.showing {
+                if !model.talking, model.paused || model.showing {
                     Push(label: model.words.t(model.paused ? "button.resume" : service.gameTurn ? "button.done" : "button.next"), main: true, chosen: model.focused, round: true) { model.goOn() }
                 }
             }
-            if model.running {
+            if model.typing, service.canTalk {
+                Button { model.talkFreely() } label: { Image(systemName: "mic").font(.system(size: 12)).frame(width: 24, height: 24).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityLabel(model.words.t("field.talk")).help(model.words.t("field.talk"))
+            }
+            if model.running || model.talking {
                 Button { model.stop() } label: {
                     Image(systemName: "stop.fill").font(.system(size: 9)).frame(width: 24, height: 24).background(Circle().fill(.primary.opacity(0.12)))
                 }
                 .buttonStyle(.plain).accessibilityLabel(model.words.t("button.stop")).help(model.words.t("button.stop"))
-            } else {
+            } else if !service.canTalk {
                 Color.clear.frame(width: 4, height: 1)
             }
         }

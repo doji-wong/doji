@@ -80,6 +80,11 @@ class MacWindows(HyprlandBackend):
             client.setdefault("monitor", _screen_of(client, screens))
         return list(self._clients_cache)
 
+    def every_window(self) -> dict[str, Any]:
+        """For noticing that one opened (agent/automations.py): what there is, on every Space, and the highest number so far.
+        This asks macOS and not the apps, so it costs next to nothing."""
+        return self._line.ask("everyWindow")
+
     def _active_client(self) -> dict[str, Any] | None:
         return next((dict(c) for c in self._all_clients() if c.get("focused")), None)
 

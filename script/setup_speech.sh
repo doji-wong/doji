@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sets up talking to Doji: hold Super+Alt+D, say it, let go. What you say becomes words on this
-# computer; nothing is sent anywhere.
+# Sets up talking to Doji: hold Super+Alt+D (on a Mac Control+Option+S), say it, let go. What you say
+# becomes words on this computer; nothing is sent anywhere.
 #
 #   ./script/setup_speech.sh                      pick the speech model that suits this computer
 #   ./script/setup_speech.sh --languages=en,tl    the languages you speak to Doji (default: the system's)
@@ -9,6 +9,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The Mac's own Python is too old; Doji's app brings one.
+PYTHON="${DOJI_PYTHON:-python3}"
 RUNTIME_DIR="${DOJI_STT_RUNTIME_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/doji/speech}"
 MODELS="$RUNTIME_DIR/models"
 PY="$RUNTIME_DIR/venv/bin/python3"
@@ -27,8 +29,14 @@ for arg in "$@"; do
   esac
 done
 
+on_a_mac() { [ "$(uname)" = Darwin ]; }
+
+SYSTEM="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+if on_a_mac; then SYSTEM="$(defaults read -g AppleLanguages 2>/dev/null | tr -d '()" \n')"; fi
 cd "$ROOT_DIR"
-LANGUAGES="$(python3 - "$LANGUAGES" "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" <<'PY'
+# A function, because the bash of a Mac can't read a script inside $( ).
+pick_languages() {
+  "$PYTHON" - "$@" <<'PY'
 import sys
 from doji_linux.linux.stt import language_codes
 wanted, system = sys.argv[1:]
@@ -37,17 +45,22 @@ if wanted and not codes:
     sys.exit("Doji doesn't know these languages: " + wanted)
 print(",".join(codes or language_codes(system) or ["en"]))
 PY
-)"
+}
+LANGUAGES="$(pick_languages "$LANGUAGES" "$SYSTEM")"
+
+is_whole() { # <file> <sha256>
+  if on_a_mac; then echo "$2  $1" | shasum -a 256 --check --status; else echo "$2  $1" | sha256sum --check --status; fi
+}
 
 fetch() { # <file> <url> <bytes> <sha256>
   local to="$MODELS/$1"
-  if [ -f "$to" ] && echo "$4  $to" | sha256sum --check --status; then
+  if [ -f "$to" ] && is_whole "$to" "$4"; then
     echo "  [OK] $1 already there"
     return
   fi
   echo "==> Downloading $1 ($(($3 / 1000000)) MB)"
   curl -fL --retry 3 --continue-at - --progress-bar "$2" -o "$to.part"
-  if ! echo "$4  $to.part" | sha256sum --check --status; then
+  if ! is_whole "$to.part" "$4"; then
     rm -f "$to.part"
     echo "The download of $1 was damaged. Run this again." >&2
     exit 1
@@ -89,7 +102,7 @@ if [ ! -x "$PY" ] || ! "$PY" -I -c "" 2>/dev/null; then
   if command -v uv >/dev/null 2>&1; then
     uv venv --quiet --clear --python 3.12 "$RUNTIME_DIR/venv"
   else
-    python3 -m venv --clear "$RUNTIME_DIR/venv"
+    "$PYTHON" -m venv --clear "$RUNTIME_DIR/venv"
   fi
 fi
 PACKAGES="transcribe-cpp==0.6.0 transcribe-cpp-native==0.6.0"
@@ -117,7 +130,7 @@ if [ "$PICKED" = 1 ] && [ "$SIZE" = large ] && awk "BEGIN { exit !($SECONDS_PER_
 fi
 echo "  [OK] About $SECONDS_PER_SENTENCE s for a sentence, on $DEVICE"
 
-python3 - "$RUNTIME_DIR/speech.json" "$MODEL" "$VAD" "$LANGUAGES" <<'PY'
+"$PYTHON" - "$RUNTIME_DIR/speech.json" "$MODEL" "$VAD" "$LANGUAGES" <<'PY'
 import json, os, sys
 path, model, vad, languages = sys.argv[1:]
 with open(path + ".tmp", "w", encoding="utf-8") as out:
@@ -125,6 +138,12 @@ with open(path + ".tmp", "w", encoding="utf-8") as out:
     out.write("\n")
 os.replace(path + ".tmp", path)
 PY
+
+if on_a_mac; then
+  echo
+  echo "Done. Hold Control + Option + S, say what Doji should do, and let go."
+  exit 0
+fi
 
 # shellcheck source=script/hotkeys.sh
 . "$ROOT_DIR/script/hotkeys.sh"

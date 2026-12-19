@@ -72,8 +72,22 @@ final class WindowList: @unchecked Sendable {
     private static let mine = ProcessInfo.processInfo.processIdentifier
 
     /// What is on the screen now, the front one first: apps' windows, and above them menus and such.
-    private func shown() -> [[String: Any]] {
+    private static func shown() -> [[String: Any]] {
         CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+    /// The windows on the screen and where each is, to see whether one moved, opened or closed.
+    static var places: [CGWindowID: CGRect] {
+        Dictionary(shown().filter { level($0) == 0 && owner($0) != mine && seen($0) }.map { (number($0), box($0)) }, uniquingKeysWith: { one, _ in one })
+    }
+    /// Every window there is, on other Spaces too, and the highest number so far, for noticing that one opened. It asks macOS
+    /// and not the apps, so it costs next to nothing.
+    static func every() -> [String: Any] {
+        let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+        let windows = all.filter { level($0) == 0 && owner($0) != mine && seen($0) && box($0).width > 80 && box($0).height > 80 }
+        return ["newest": Int(all.map(number).max() ?? 0), "windows": windows.map { one -> [String: Any] in
+            ["number": Int(number(one)), "class": plain(one[kCGWindowOwnerName as String] as? String ?? ""), "title": one[kCGWindowName as String] as? String ?? "",
+             "shown": one[kCGWindowIsOnscreen as String] as? Bool ?? false]
+        }]
     }
     private static func level(_ one: [String: Any]) -> Int { (one[kCGWindowLayer as String] as? Int) ?? 0 }
     private static func owner(_ one: [String: Any]) -> pid_t { pid_t((one[kCGWindowOwnerPID as String] as? Int) ?? 0) }
@@ -83,7 +97,7 @@ final class WindowList: @unchecked Sendable {
 
     /// Every window of the user's apps on this Space, and the minimized ones. macOS tells nobody about other Spaces.
     func list() -> [[String: Any]] {
-        let order = shown().filter { Self.level($0) == 0 && Self.owner($0) != Self.mine && Self.seen($0) }
+        let order = Self.shown().filter { Self.level($0) == 0 && Self.owner($0) != Self.mine && Self.seen($0) }
         let place = Dictionary(order.enumerated().map { (Self.number($1), $0) }, uniquingKeysWith: { one, _ in one })
         let owners = Set(order.map(Self.owner))
         let apps = NSWorkspace.shared.runningApplications.filter {
@@ -134,15 +148,17 @@ final class WindowList: @unchecked Sendable {
         ]
     }
 
-    /// WhatsApp's name begins with a letter nobody sees.
     private static func name(_ app: NSRunningApplication) -> String {
-        let name = app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "App"
-        return String(name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint && $0.properties.generalCategory != .control })
+        plain(app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "App")
+    }
+    /// WhatsApp's name begins with a letter nobody sees.
+    private static func plain(_ name: String) -> String {
+        String(name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint && $0.properties.generalCategory != .control })
     }
 
     /// Open menus, Spotlight, and macOS asking for a password: above the windows, and no window themselves.
     func menus() -> [String] {
-        shown().compactMap { one in
+        Self.shown().compactMap { one in
             guard Self.owner(one) != Self.mine, Self.seen(one), Self.box(one).width > 20, Self.box(one).height > 20 else { return nil }
             let owner = one[kCGWindowOwnerName as String] as? String ?? ""
             if ["SecurityAgent", "coreautha", "LocalAuthenticationRemoteService", "universalAccessAuthWarn"].contains(owner) { return "askpass " + owner }

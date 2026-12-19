@@ -1,16 +1,20 @@
-"""Tests for automations: trigger parsing, schedule math, gating, budget, Hyprland events, service and HTTP wiring."""
+"""Tests for automations: trigger parsing, schedule math, gating, budget, windows that open, service and HTTP wiring."""
 
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
+import threading
 import unittest
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import os
 
+from doji_linux.agent import automations
 from doji_linux.agent.automations import (
     Automation,
     attach_file_path,
@@ -253,6 +257,72 @@ class EngineTests(unittest.TestCase):
         self.h.engine.drain()
         self.assertEqual([r["prompt"] for r in self.h.runs], ["move firefox window to workspace 2"])
 
+    def test_where_nothing_tells_that_a_window_opened(self) -> None:
+        """On a Mac: Doji compares what there is. (Their numbers only go up.)"""
+        self.h.store.create({"prompt": "pause the music", "trigger": {"type": "window_open", "match": "zoom"}, "cooldownSeconds": 0})
+        there: dict = {"newest": 50, "windows": [{"number": 20, "class": "zoom.us", "title": "", "shown": False}, {"number": 30, "class": "Safari", "title": "News", "shown": True}]}
+        engine = AutomationEngine(
+            self.h.store, runner=self.h._run, tier_predictor=lambda p: "instant", notifier=lambda *a, **k: None, clock=self.h.clock, every_window=lambda: there,
+        )
+        self.assertEqual(engine.look_for_windows(), 0, "what was there before doesn't count")
+        there["windows"][0]["shown"] = True
+        self.assertEqual(engine.look_for_windows(), 0, "nor when the user goes to its Space")
+        there["newest"] = 61
+        there["windows"].append({"number": 60, "class": "zoom.us", "title": "Meeting", "shown": False})
+        self.assertEqual(engine.look_for_windows(), 0, "not on the screen yet")
+        there["windows"][-1]["shown"] = True
+        self.assertEqual([engine.look_for_windows(), engine.look_for_windows()], [1, 0], "once for each window")
+        there["windows"][-1] = {"number": 75, "class": "Safari", "title": "Zoom for Safari", "shown": True}
+        self.assertEqual(engine.look_for_windows(), 1, "by its title too")
+        engine.drain()
+        self.assertEqual([r["prompt"] for r in self.h.runs], ["pause the music"] * 2)
+        good = dict(there)
+        there.clear()  # the app didn't say
+        self.assertEqual(engine.look_for_windows(), 0)
+        there.update(good)
+        self.assertEqual(engine.look_for_windows(), 0, "it begins again and takes nothing for new")
+
+    def test_it_looks_only_while_an_automation_waits_for_a_window(self) -> None:
+        looks, done = [], threading.Event()
+
+        def look() -> dict:
+            looks.append(1)
+            return {"newest": 5 + len(looks), "windows": [{"number": 4 + len(looks), "class": "zoom.us", "title": "", "shown": True}]}
+
+        def run(payload: dict) -> dict:
+            done.set()
+            return {"ok": True, "summary": "Done."}
+
+        engine = AutomationEngine(self.h.store, runner=run, tier_predictor=lambda p: "instant", notifier=lambda *a, **k: None, every_window=look)
+        try:
+            with patch.object(automations, "WINDOW_LOOK_SECONDS", 0.01):
+                engine.start()
+                self.assertFalse(done.wait(0.15))
+                self.assertEqual(looks, [])
+                self.h.store.create({"prompt": "pause the music", "trigger": {"type": "window_open", "match": "zoom"}})
+                self.assertTrue(done.wait(3.0))
+        finally:
+            engine.stop()
+
+    def test_in_private_mode_the_agent_gets_no_words_from_another_app(self) -> None:
+        shared = {"Bank"}
+        self.h.engine._shares = lambda app: app in shared
+        spec = {"budget": "allow_llm", "cooldownSeconds": 0, "trigger": {"type": "notification", "match": "i"}}
+        with_words = self.h.store.create({"prompt": "answer this: {body}", **spec})
+        without = self.h.store.create({"prompt": "pause the music", **spec})
+        self.h.tier = "agent"
+        told = {"app": "Signal", "title": "Ana", "body": "a secret"}
+        refused = self.h.engine.fire(with_words.id, told)
+        self.assertEqual((refused["status"], refused["summary"], self.h.runs), ("blocked", automations.KEPT_PRIVATE, []))
+        self.assertNotIn("secret", str(self.h.notes))
+        self.assertTrue(self.h.engine.fire(without.id, told)["ok"])
+        self.assertNotIn("localOnly", self.h.runs[-1], "nothing of that app is in it")
+        self.assertTrue(self.h.engine.fire(with_words.id, {**told, "app": "Bank"})["ok"])
+        self.assertNotIn("localOnly", self.h.runs[-1], "the user shares this one")
+        self.h.tier = "instant"
+        self.assertTrue(self.h.engine.fire(with_words.id, told)["ok"])
+        self.assertTrue(self.h.runs[-1]["localOnly"], "a built-in command sends nothing, and may not become a request to the agent")
+
     def test_failure_notifies_and_runner_crash_is_contained(self) -> None:
         a = self.h.store.create({"prompt": "x", "trigger": {"type": "every", "minutes": 5}})
         self.h.result = {"ok": False, "summary": "Window not found."}
@@ -477,6 +547,39 @@ class ServiceTests(unittest.TestCase):
             made = self.service.create_automation({"text": text})
             self.assertTrue(made["ok"], made["summary"])
             self.assertEqual(made["automation"]["triggerSummary"], words)
+
+    def test_private_mode_is_asked(self) -> None:
+        self.assertTrue(self.service._shares("Signal"))
+        self.service._settings.update({"privateApp": "org.bank.Bank"})
+        self.assertEqual([self.service._shares(app) for app in ("Signal", "", "org.bank.Bank", "Bank")], [False, False, True, True])
+
+    def test_on_a_mac_what_can_never_start_is_refused(self) -> None:
+        asked: list = []
+        self.service._coding.run = lambda *a, **k: asked.append(a) or {"ok": True, "summary": "ok", "steps": []}
+        kept = self.service.create_automation({"text": "when I get a notification from Slack, focus slack"})
+        with patch.object(automations, "IS_MAC", True):
+            for said in (
+                self.service.create_automation({"text": "when I get a notification from Slack, focus slack"}),
+                self.service.run({"prompt": "when I get a notification from Slack, focus slack"}),
+            ):
+                self.assertEqual((said["ok"], said["summary"]), (False, automations.NO_NOTIFICATIONS))
+            self.assertTrue(self.service.create_automation({"text": "when Slack opens, mute the sound"})["ok"])
+            brought = AutomationStore(path=self.service.automations.store._path)
+        self.assertEqual(asked, [], "and it doesn't go to the agent instead")
+        self.assertIsNotNone(brought.get(kept["automation"]["id"]), "settings that come from Linux stay as they are")
+
+    def test_a_macs_folders_by_name(self) -> None:
+        home = os.path.expanduser("~")
+
+        def watched(folder: str, said: str = "") -> str:
+            with patch.object(automations, "IS_MAC", True), patch.object(automations.subprocess, "run", return_value=subprocess.CompletedProcess([], 0 if said else 1, said, "")):
+                return normalize_trigger({"type": "file_added", "dir": folder})["dir"]
+
+        self.assertEqual(watched("Videos"), f"{home}/Movies")
+        self.assertEqual(watched("downloads"), f"{home}/Downloads")
+        self.assertEqual(watched("screenshots"), f"{home}/Desktop", "where macOS puts them")
+        self.assertEqual(watched("screenshots", "~/Shots\n"), f"{home}/Shots", "or where the user wants them")
+        self.assertEqual(normalize_trigger({"type": "file_added", "dir": "videos"})["dir"], f"{home}/Videos")
 
     def test_open_existing_file_is_a_local_instant_command(self) -> None:
         f = Path(self.tmp.name) / "report one.pdf"

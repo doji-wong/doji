@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // The small decisions of the companion, apart from any window, so mac/tests can check them.
@@ -32,6 +33,9 @@ enum Rules {
     /// How long a card stays: 6 to 20 seconds, by how long its text takes to read.
     static func cardSeconds(_ text: String) -> Double { min(20, 6 + 0.045 * Double(max(0, text.count - 40))) }
 
+    /// How long spoken words show in the field before they are sent: long enough to read them.
+    static func sendSeconds(_ text: String) -> Double { min(1.8, 0.6 + 0.01 * Double(text.count)) }
+
     /// One line of a stream of events. Nil for everything that isn't an event.
     static func event(_ line: String) -> [String: Any]? {
         guard line.hasPrefix("data:"), let data = line.dropFirst(5).data(using: .utf8) else { return nil }
@@ -43,6 +47,49 @@ enum Rules {
     /// Where the mark goes when it is let go at `center` on a screen this wide.
     static func spot(dropped center: Double, width: Double) -> Spot {
         center < width / 3 ? .left : center > 2 * width / 3 ? .right : .center
+    }
+
+    /// Where the pill goes while Doji points at something under it; nothing when it can stay. `target` counts from the top left
+    /// of where the pill lives, which is this wide.
+    static func makeRoom(for target: CGRect, at usual: Spot, width: Double) -> Spot? {
+        if target.minY > 220 || target.maxY < 0 { return nil }
+        let wide = 440.0   // the widest card, and room for the dog and its words
+        func left(_ spot: Spot) -> Double { spot == .left ? 24 : spot == .right ? width - 24 - wide : (width - wide) / 2 }
+        func free(_ spot: Spot) -> Bool { left(spot) > target.maxX || left(spot) + wide < target.minX }
+        if free(usual) { return nil }
+        // Nothing is free next to something as wide as the screen: take a corner, then the dog sits on the other side.
+        return [.right, .left, .center].first { $0 != usual && free($0) } ?? (usual == .center ? .right : nil)
+    }
+}
+
+/// Doji shows the user where something is: the dog sits next to the thing with a few words beside it, and covers none of it.
+/// All in the screen's own coordinates, from the top left. The same rules are in qml/DojiPointing.qml.
+struct Pointing {
+    static let size = 40.0, gap = 10.0
+    var dog: CGRect
+    var words: CGRect
+    var looks: CGPoint       // -1 to 1 each way, at the thing
+
+    init(at target: CGRect, words label: CGSize, on screen: CGSize, pill: Rules.Spot) {
+        let size = Self.size, gap = Self.gap, wide = label.width + gap
+        let along = target.width < 600 || pill == .center ? 1.0 / 2 : pill == .right ? 1.0 / 3 : 2.0 / 3   // its card must not meet the words
+        let middle = CGPoint(x: max(gap, min(screen.width - size - gap, target.minX + target.width * along - size / 2)),
+                             y: max(gap, min(screen.height - size - gap, target.midY - size / 2)))
+        let tall = max(size, label.height), spot: CGPoint
+        // Under the thing, else above it, next to it, or inside when it fills the screen.
+        if target.maxY + gap + tall + gap <= screen.height { spot = CGPoint(x: middle.x, y: target.maxY + gap) }
+        else if target.minY - gap - tall >= gap { spot = CGPoint(x: middle.x, y: target.minY - gap - size) }
+        else if target.maxX + gap + size + wide <= screen.width - gap { spot = CGPoint(x: target.maxX + gap, y: middle.y) }
+        else if target.minX - gap - size - wide >= gap { spot = CGPoint(x: target.minX - gap - size, y: middle.y) }
+        else { spot = CGPoint(x: middle.x, y: target.maxY - size - 2 * gap) }
+        // The words are right of the dog, unless there is no room or the thing itself is there.
+        let left = spot.x + size + wide > screen.width - gap || (spot.x + size <= target.minX && spot.y < target.maxY && spot.y + size > target.minY)
+        let up = target.maxY <= spot.y ? -1.0 : target.minY >= spot.y + size ? 1 : 0
+        dog = CGRect(x: spot.x, y: spot.y, width: size, height: size)
+        // Longer words grow away from the thing.
+        words = CGRect(x: spot.x + (left ? -label.width - 6 : size + 6),
+                       y: spot.y + (label.height <= size || up == 0 ? (size - label.height) / 2 : up < 0 ? 3 : size - label.height - 3), width: label.width, height: label.height)
+        looks = CGPoint(x: up != 0 ? 0 : target.minX > spot.x ? 1 : -1, y: up)
     }
 }
 

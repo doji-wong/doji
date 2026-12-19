@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+from doji_linux.branding import IS_MAC
 from doji_linux.config import SettingsStore
 from doji_linux.linux import stt
 from doji_linux.linux.stt import PauseFinder, SpeechInput, decibels, language_codes, recorder_command
@@ -192,7 +193,8 @@ class SetupTests(unittest.TestCase):
     def test_before_the_setup_it_says_what_to_run(self) -> None:
         speech = SpeechInput(runtime_dir=self.dir, recorder=recorder("talking"))
         self.assertEqual(speech.start(), (False, stt.NOT_SET_UP))
-        self.assertTrue(stt.NOT_SET_UP.endswith("/script/setup_speech.sh"))
+        if not IS_MAC:  # there its app does it
+            self.assertTrue(stt.NOT_SET_UP.endswith("/script/setup_speech.sh"))
         self.assertFalse(speech.status()["ready"])
 
     def test_after_the_setup(self) -> None:

@@ -129,7 +129,14 @@ class AgentRouteService:
             runner=self.run,
             tier_predictor=self.predict_tier,
             busy_provider=self._has_active_run,
+            every_window=getattr(getattr(desktop, "hyprland", None), "every_window", None),
+            shares=self._shares,
         )
+
+    def _shares(self, app: str) -> bool:
+        """May the agent know what this app shows? (private_mode.py)"""
+        privacy = getattr(self._desktop, "privacy", None)
+        return not isinstance(privacy, PrivateMode) or not privacy.app() or privacy.names(app)
 
     def availability(self) -> dict[str, Any]:
         s = self._settings.get()
@@ -498,7 +505,7 @@ class AgentRouteService:
             return None
         created = self.create_automation(parsed)
         if not created.get("ok"):
-            return None
+            return self._plan_reply(False, created["summary"])
         return {
             "contractVersion": CONTRACT_VERSION,
             "ok": True,

@@ -180,7 +180,7 @@ class TestSpeechOutputInterruption(unittest.TestCase):
             return p
 
         with tempfile.TemporaryDirectory() as tmp:
-            speech = SpeechOutput(runtime_dir=Path(tmp), dedupe_window_seconds=2.0)
+            speech = SpeechOutput(runtime_dir=Path(tmp), dedupe_window_seconds=2.0, system_voice=False)
             with mock.patch("shutil.which", side_effect=lambda name: "/usr/bin/espeak-ng" if name == "espeak-ng" else None), \
                  mock.patch("subprocess.Popen", side_effect=fake_popen):
                 # First action starts playback

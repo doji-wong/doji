@@ -53,22 +53,37 @@ def from_this_computer(host: str | None, origin: str | None) -> bool:
     return not origin or (origin.lower().startswith("http://") and own(origin[7:]) and origin[7:].lower() == (host or "").strip().lower())
 
 
-def _eyes_and_hands() -> dict[str, Any]:
-    """What sees and uses the screen on this computer. DesktopService brings what Omarchy needs itself."""
+def _mac_app() -> Any:
+    """The line to Doji's Mac app (mac/app_line.py): macOS lets only that see the screen, use the mouse and listen."""
     if not IS_MAC:
-        return {}
+        return None
     from .mac import app_line
+
+    return app_line.line()
+
+
+def _eyes_and_hands(line: Any) -> dict[str, Any]:
+    """What sees and uses the screen on this computer. DesktopService brings what Omarchy needs itself."""
+    if line is None:
+        return {}
     from .mac.elements import MacElements
     from .mac.hands import MacHands
     from .mac.pictures import MacPictures
     from .mac.windows import MacWindows
 
-    line = app_line.line()
     windows = MacWindows(line)
     return {
         "hyprland": windows, "screenshots": MacPictures(line), "atspi": MacElements(line),
         "input_backend": MacHands(line, in_terminal=lambda: is_terminal(app_class(windows._active_client() or {}))),
     }
+
+
+def _ears(line: Any) -> SpeechInput:
+    if line is None:
+        return SpeechInput()
+    from .mac.microphone import MacMicrophone
+
+    return SpeechInput(microphone=lambda: MacMicrophone(line))
 
 
 class AlreadyRunning(RuntimeError):
@@ -101,7 +116,11 @@ class DojiRuntime:
         self.host = host
         self.requested_port = port
         self.settings_store = settings_store or SettingsStore()
-        self.sound_player = SoundPlayer(enabled_provider=lambda: self.settings_store.get().soundEffectsEnabled)
+        app = _mac_app()
+        self.sound_player = SoundPlayer(
+            enabled_provider=lambda: self.settings_store.get().soundEffectsEnabled,
+            through=(lambda path: app.tell("sound", path=str(path))) if app is not None else None,
+        )
         self.speech_output = SpeechOutput()
         self.cursor_hub = (
             desktop_service.cursor
@@ -113,7 +132,7 @@ class DojiRuntime:
             )
         )
         self.desktop = desktop_service or DesktopService(
-            **_eyes_and_hands(),
+            **_eyes_and_hands(app),
             cursor_hub=self.cursor_hub,
             interaction_mode_provider=lambda: self.settings_store.get().interactionMode,
         )
@@ -128,10 +147,11 @@ class DojiRuntime:
             files=FileKeeper() if watch_input else None,
             reads_plans=watch_input,
         )
-        self.speech_input = speech_input or SpeechInput()
+        self.speech_input = speech_input or _ears(app)
         self.speech_input.connect(
             self._voice_event, languages=lambda: self.settings_store.get().voiceLanguages, before=self.speech_output.stop
         )
+        self.speech_output.languages = self.speech_input.languages
         self.cursor_hub.run_state = self.agent.gate.snapshot
         self.agent.gate.listen(lambda event: self.cursor_hub.emit("run_state", **event))
         self.companion = CompanionSpot(self.cursor_hub.emit)
@@ -223,7 +243,13 @@ class DojiRuntime:
         """What Doji needs, whether it is there, and what fixes it when it isn't."""
         settings = self.settings_store.get()
         if IS_MAC:
-            found = setup_check.report([*setup_check.check_mac(self._allowed()), *setup_check.check_agents(settings), setup_check.check_running_mac(REPO_ROOT, self.loaded)])
+            allowed = self._allowed()
+            found = setup_check.report([
+                *setup_check.check_mac(allowed),
+                *setup_check.check_agents(settings),
+                *setup_check.check_voice(settings, self.speech_input.status(), self.speech_output.status(), setup_check.MAC_KEYS, closed=allowed.get("microphone") is False),
+                setup_check.check_running_mac(REPO_ROOT, self.loaded),
+            ])
             return {**found, "mcp": script_command("register_mcp.sh")}
         binds = setup_check.hyprland_binds()
         found = setup_check.report([

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // Run by mac/test.sh together with Rules.swift. Apple's test tools come only with the whole of Xcode.
@@ -21,6 +22,37 @@ same(Rules.event("data: {broken") == nil, true)
 same(Rules.spot(dropped: 100, width: 1440), .left)
 same(Rules.spot(dropped: 700, width: 1440), .center)
 same(Rules.spot(dropped: 1400, width: 1440), .right)
+
+same(Rules.sendSeconds("yes") < 0.7, true)
+same(Rules.sendSeconds(String(repeating: "x", count: 500)), 1.8)
+
+// Pointing: next to the thing, whole on the screen, and never on the thing or under the pill's card.
+let mac = CGSize(width: 1280, height: 800), whole = CGRect(origin: .zero, size: mac), label = CGSize(width: 190, height: 31), long = CGSize(width: 348, height: 65)
+for (name, target) in [
+    ("a button", CGRect(x: 600, y: 300, width: 90, height: 30)), ("the menu bar's clock", CGRect(x: 1180, y: 0, width: 100, height: 24)), ("the Dock", CGRect(x: 200, y: 730, width: 880, height: 70)),
+    ("a corner", CGRect(x: 1250, y: 770, width: 30, height: 30)), ("the first menu", CGRect(x: 0, y: 0, width: 40, height: 24)), ("a bar on the left", CGRect(x: 0, y: 24, width: 300, height: 776)),
+    ("a bar on the right", CGRect(x: 980, y: 24, width: 300, height: 776)), ("a wide row at the bottom", CGRect(x: 0, y: 700, width: 1280, height: 60)),
+] {
+    for words in [label, long] {
+        for pill in [Rules.Spot.left, .center, .right] {
+            let it = Pointing(at: target, words: words, on: mac, pill: pill)
+            if !whole.contains(it.dog) || !whole.contains(it.words) { failed += 1; print("\(name): off the screen: \(it)") }
+            if it.dog.intersects(target) || it.words.intersects(target) { failed += 1; print("\(name): covered: \(it)") }
+            if it.dog.intersects(it.words) { failed += 1; print("\(name): the words are on the dog: \(it)") }
+        }
+    }
+}
+let button = Pointing(at: CGRect(x: 600, y: 300, width: 90, height: 30), words: label, on: mac, pill: .center)
+same(button.dog, CGRect(x: 625, y: 340, width: 40, height: 40))
+same(button.looks, CGPoint(x: 0, y: -1))
+same(Pointing(at: whole, words: label, on: mac, pill: .center).dog.maxY, 780)   // inside, when it fills the screen
+
+same(Rules.makeRoom(for: CGRect(x: 600, y: 300, width: 90, height: 30), at: .center, width: 1280), nil)
+same(Rules.makeRoom(for: CGRect(x: 600, y: 60, width: 90, height: 30), at: .center, width: 1280), .right)
+same(Rules.makeRoom(for: CGRect(x: 1200, y: 60, width: 60, height: 30), at: .center, width: 1280), nil)
+same(Rules.makeRoom(for: CGRect(x: 900, y: 60, width: 60, height: 30), at: .right, width: 1280), .left)
+same(Rules.makeRoom(for: CGRect(x: 0, y: 60, width: 1280, height: 30), at: .center, width: 1280), .right)
+same(Rules.makeRoom(for: CGRect(x: 0, y: 60, width: 1280, height: 30), at: .left, width: 1280), nil)
 
 // The user's hands. Small bumps don't count, and Doji's own hotkeys neither.
 var hands = Noticed()
