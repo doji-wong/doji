@@ -95,11 +95,15 @@ def check_desktop(input_backend: Any, noticed: set[str]) -> list[Check]:
     ]
 
 
-def check_mac() -> list[Check]:
-    """What works on macOS so far (docs/ideas/macos.md)."""
+def check_mac(allowed: dict[str, Any]) -> list[Check]:
+    """`allowed`: what macOS lets Doji's app do, or `why` nobody can say (mac/app_line.py). Files work without it."""
+    how = "Click the dog in the menu bar with the right button and choose Allow the screen."
+    why = str(allowed.get("why") or "")
     return [
         Check("files", "Files", True, "Doji can work with your files and put them back."),
-        Check("windows", "Windows", False, "Doji can't see or use windows on the Mac yet.", needed=False),
+        Check("windows", "Mouse and keyboard", *_either(bool(allowed.get("control")), "Doji can use windows, the mouse and the keyboard.",
+                                                        why or f"Doji may not use windows, the mouse and the keyboard yet. {how}"), needed=False),
+        Check("pictures", "Pictures", *_either(bool(allowed.get("pictures")), "Doji can see the screen.", why or f"Doji may not see the screen yet. {how}"), needed=False),
     ]
 
 

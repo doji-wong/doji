@@ -33,6 +33,26 @@ import WebKit
 
     override var canBecomeKey: Bool { model.focused }
 
+    /// Doji is about to click at this place (from the top left of the first screen). What is under the pill gets the click, not
+    /// the pill: only the user answers Doji's questions. False when another window of Doji's is there.
+    func stepAside(for spot: CGPoint) -> Bool {
+        let at = NSPoint(x: spot.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - spot.y)
+        if isVisible, frame.contains(at) {
+            ignoresMouseEvents = true
+            let covered = contentView?.hitTest(contentView!.superview?.convert(convertPoint(fromScreen: at), from: nil) ?? .zero) != nil
+            if covered { alphaValue = 0.25 }
+            returning?.invalidate()
+            returning = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.ignoresMouseEvents = false; self?.alphaValue = 1 }
+            }
+            CATransaction.flush()
+            usleep(40_000)   // until macOS knows
+        }
+        let front = NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0)
+        return front == windowNumber || !NSApp.windows.contains { $0.windowNumber == front && $0.isVisible && !$0.ignoresMouseEvents }
+    }
+    private var returning: Timer?
+
     private func follow() {
         if model.shown == up { return }
         up = model.shown

@@ -119,3 +119,34 @@ extension Dictionary where Key == String, Value == Any {
     func part(_ key: String) -> [String: Any] { self[key] as? [String: Any] ?? [:] }
     func list(_ key: String) -> [[String: Any]] { self[key] as? [[String: Any]] ?? [] }
 }
+
+/// Turns what the user's mouse and keyboard do into what the core wants to know (linux/takeover.py): "mouse", "click", "release",
+/// "wheel", "keyboard", or "stop" for Escape twice.
+struct Noticed {
+    enum Kind { case move(Double), down, up, wheel(Double), key(escape: Bool, ours: Bool) }
+    // A bumped desk moves a mouse a few points; a hand moves it hundreds.
+    private static let far = 40.0, within = 0.35, twice = 0.6
+    private var gone = 0.0, since = -1.0, lastMove = -1.0, escape = -1.0
+
+    mutating func take(_ kind: Kind, at now: Double) -> String? {
+        switch kind {
+        case .move(let by):
+            if now - lastMove > Self.within || now - since > Self.within { gone = 0; since = now }
+            lastMove = now
+            gone += by
+            guard gone >= Self.far else { return nil }
+            gone = 0
+            since = now
+            return "mouse"
+        case .down: return "click"
+        case .up: return "release"
+        case .wheel(let by): return by >= 1 ? "wheel" : nil
+        case .key(_, ours: true): return nil   // Doji's own hotkeys
+        case .key(escape: true, _):
+            if escape >= 0, now - escape < Self.twice { escape = -1; return "stop" }
+            escape = now
+            return "keyboard"
+        case .key: return "keyboard"
+        }
+    }
+}

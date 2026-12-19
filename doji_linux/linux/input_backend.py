@@ -103,7 +103,7 @@ MODIFIER_MAP: dict[str, str] = {
 }
 
 
-def parse_key_chord(key_spec: str) -> tuple[list[str], str]:
+def parse_key_chord(key_spec: str, held: dict[str, str] = MODIFIER_MAP) -> tuple[list[str], str]:
     """Parse a key specification like 'ctrl+l', 'command+shift+p', or 'return'."""
     raw = (key_spec or "").strip()
     if not raw:
@@ -116,11 +116,11 @@ def parse_key_chord(key_spec: str) -> tuple[list[str], str]:
     main_key: str | None = None
     for idx, token in enumerate(tokens):
         low = token.lower()
-        if idx < len(tokens) - 1 and low in MODIFIER_MAP:
-            mod = MODIFIER_MAP[low]
+        if idx < len(tokens) - 1 and low in held:
+            mod = held[low]
             if mod not in modifiers:
                 modifiers.append(mod)
-        elif len(tokens) == 1 and low in MODIFIER_MAP:
+        elif len(tokens) == 1 and low in held:
             main_key = KEY_NAME_MAP.get(low, token)
         else:
             main_key = KEY_NAME_MAP.get(low, token if len(token) == 1 else KEY_NAME_MAP.get(low, token))
@@ -161,6 +161,8 @@ NO_POINTER = (
 
 class LinuxInputBackend:
     """Dispatches keyboard, pointer, and media actions on Arch Linux / Hyprland."""
+
+    no_pointer, no_keyboard = NO_POINTER, NO_KEYBOARD
 
     def __init__(
         self,
@@ -469,7 +471,7 @@ class LinuxInputBackend:
             delay = char_delay_ms / 1000.0 if char_delay_ms is not None else None
             return self._type_native(text, use_human, delay, press_return)
         if not shutil.which("wtype"):
-            return False, "keyboard_missing", NO_KEYBOARD
+            return False, "keyboard_missing", self.no_keyboard
 
         if use_human:
             # For very large paste blocks, use clipboard so we don't stall for a minute.
@@ -600,7 +602,7 @@ class LinuxInputBackend:
             except (DeviceUnavailable, OSError) as exc:
                 return False, "virtual_keyboard_key", f"Could not press {key_spec}: {exc}"
         if not shutil.which("wtype"):
-            return False, "keyboard_missing", NO_KEYBOARD
+            return False, "keyboard_missing", self.no_keyboard
         cmd = ["wtype"]
         for mod in modifiers:
             cmd.extend(["-M", mod])
@@ -640,7 +642,7 @@ class LinuxInputBackend:
         if mouse_button not in MOUSE_DOWN_CODES:
             return False, "unsupported_button", f"Unsupported mouse button '{mouse_button}'."
         if self._missing_pointer():
-            return False, "pointer_missing", NO_POINTER
+            return False, "pointer_missing", self.no_pointer
         env = self._ydotool_env()
         if x is not None and y is not None:
             moved, err = self.glide_to(x, y, env=env, smooth=smooth, on_step=on_step)
@@ -665,7 +667,7 @@ class LinuxInputBackend:
         if mouse_button not in MOUSE_UP_CODES:
             return False, "unsupported_button", f"Unsupported mouse button '{mouse_button}'."
         if self._missing_pointer():
-            return False, "pointer_missing", NO_POINTER
+            return False, "pointer_missing", self.no_pointer
         env = self._ydotool_env()
         if x is not None and y is not None:
             moved, err = self.glide_to(x, y, env=env, smooth=smooth, on_step=on_step)
@@ -695,7 +697,7 @@ class LinuxInputBackend:
         if mouse_button not in MOUSE_DOWN_CODES:
             return False, "unsupported_button", f"Unsupported mouse button '{mouse_button}'."
         if self._missing_pointer():
-            return False, "pointer_missing", NO_POINTER
+            return False, "pointer_missing", self.no_pointer
         env = self._ydotool_env()
         moved, err = self.glide_to(from_x, from_y, env=env, on_step=on_step)
         if not moved:
@@ -753,7 +755,7 @@ class LinuxInputBackend:
         if mouse_button not in MOUSE_CLICK_CODES:
             return False, "unsupported_button", f"Unsupported mouse button '{mouse_button}'."
         if self._missing_pointer():
-            return False, "pointer_missing", NO_POINTER
+            return False, "pointer_missing", self.no_pointer
         env = self._ydotool_env()
         moved, move_err = self.glide_to(x, y, env=env, on_step=on_step)
         if not moved:
@@ -779,7 +781,7 @@ class LinuxInputBackend:
         on_step: Callable[[float, float], None] | None = None,
     ) -> tuple[bool, str, str]:
         if self._missing_pointer():
-            return False, "pointer_missing", NO_POINTER
+            return False, "pointer_missing", self.no_pointer
         env = self._ydotool_env()
         self.glide_to(x, y, env=env, on_step=on_step)
         steps = max(1, min(15, round(float(pages) * 4)))

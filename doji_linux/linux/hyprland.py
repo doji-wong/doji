@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ..branding import CONTRACT_VERSION
+from ..branding import CONTRACT_VERSION, IS_MAC
 
-APP_ALIASES: dict[str, list[str]] = {
+LINUX_ALIASES: dict[str, list[str]] = {
     "browser": ["microsoft-edge", "chromium", "google-chrome", "firefox", "brave-browser", "zen"],
     "edge": ["microsoft-edge", "microsoft-edge-stable"],
     "chrome": ["google-chrome", "chromium", "microsoft-edge"],
@@ -35,6 +35,15 @@ APP_ALIASES: dict[str, list[str]] = {
     "music": ["spotify", "Spotify", "youtube-music"],
     "obsidian": ["obsidian"],
 }
+# On a Mac a window's class is the name of its app (mac/windows.py).
+MAC_ALIASES: dict[str, list[str]] = {
+    "browser": ["safari", "google chrome", "firefox", "microsoft edge", "brave browser", "arc", "zen", "opera"],
+    "chrome": ["google chrome"], "edge": ["microsoft edge"], "brave": ["brave browser"], "terminal": ["terminal", "iterm2", "ghostty", "warp", "kitty", "wezterm"],
+    "iterm": ["iterm2"], "code": ["code", "visual studio code"], "vscode": ["code", "visual studio code"], "vs code": ["code", "visual studio code"],
+    "visual studio code": ["code"], "files": ["finder"], "file manager": ["finder"], "settings": ["system settings"], "system preferences": ["system settings"],
+    "word": ["microsoft word"], "excel": ["microsoft excel"], "imessage": ["messages"], "text editor": ["textedit"], "editor": ["textedit"],
+}
+APP_ALIASES = MAC_ALIASES if IS_MAC else LINUX_ALIASES
 
 
 # Parts of window classes that don't say which app it is, as in org.gnome.Nautilus.
@@ -51,6 +60,8 @@ def _normalize(text: str) -> str:
 
 
 def _pretty_app_name(window_class: str) -> str:
+    if IS_MAC:
+        return window_class
     low = window_class.lower()
     mapping = {
         "microsoft-edge": "Microsoft Edge",

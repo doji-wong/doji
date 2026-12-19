@@ -26,7 +26,8 @@ from .branding import CONTRACT_VERSION, IS_MAC, REPO_ROOT, runtime_manifest_path
 from .config import SettingsStore
 from .companion import CompanionSpot, look_behind
 from .cursor_hub import CursorHub
-from .desktop_service import DesktopService
+from .desktop_service import DesktopService, is_terminal
+from .linux.hyprland import app_class
 from .linux.permissions import probe_permissions
 from .linux.takeover import TakeoverWatcher
 from .linux.sounds import SoundPlayer
@@ -52,13 +53,22 @@ def from_this_computer(host: str | None, origin: str | None) -> bool:
     return not origin or (origin.lower().startswith("http://") and own(origin[7:]) and origin[7:].lower() == (host or "").strip().lower())
 
 
-def _windows() -> Any:
-    """What sees and moves windows on this computer; None is Hyprland."""
+def _eyes_and_hands() -> dict[str, Any]:
+    """What sees and uses the screen on this computer. DesktopService brings what Omarchy needs itself."""
     if not IS_MAC:
-        return None
+        return {}
+    from .mac import app_line
+    from .mac.elements import MacElements
+    from .mac.hands import MacHands
+    from .mac.pictures import MacPictures
     from .mac.windows import MacWindows
 
-    return MacWindows()
+    line = app_line.line()
+    windows = MacWindows(line)
+    return {
+        "hyprland": windows, "screenshots": MacPictures(line), "atspi": MacElements(line),
+        "input_backend": MacHands(line, in_terminal=lambda: is_terminal(app_class(windows._active_client() or {}))),
+    }
 
 
 class AlreadyRunning(RuntimeError):
@@ -103,7 +113,7 @@ class DojiRuntime:
             )
         )
         self.desktop = desktop_service or DesktopService(
-            hyprland=_windows(),
+            **_eyes_and_hands(),
             cursor_hub=self.cursor_hub,
             interaction_mode_provider=lambda: self.settings_store.get().interactionMode,
         )
@@ -139,15 +149,21 @@ class DojiRuntime:
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
-    def _input_watcher(self) -> TakeoverWatcher:
+    def _input_watcher(self) -> Any:
         def pointer() -> tuple[float, float] | None:
             spot = self.desktop.hyprland.cursor_position()
             return (spot["x"], spot["y"]) if spot.get("x") or spot.get("y") else None
 
         gate = self.agent.gate
-        watcher = TakeoverWatcher(
-            gate.user_input, lambda: self.agent.cancel(), pointer=pointer, moved_by_doji=lambda: self.desktop.input.moves
-        )
+        if IS_MAC:
+            from .mac import app_line
+            from .mac.hands import MacTakeover
+
+            watcher: Any = MacTakeover(app_line.line(), gate.user_input, lambda: self.agent.cancel())
+        else:
+            watcher = TakeoverWatcher(
+                gate.user_input, lambda: self.agent.cancel(), pointer=pointer, moved_by_doji=lambda: self.desktop.input.moves
+            )
         gate.on_busy = lambda busy: watcher.start() if busy else watcher.stop()
         return watcher
 
@@ -193,11 +209,21 @@ class DojiRuntime:
         except Exception:  # noqa: BLE001 - the settings must open without them too
             return []
 
+    @staticmethod
+    def _allowed() -> dict[str, Any]:
+        """What macOS lets Doji's app do, and a sentence when there is no app to ask."""
+        from .mac.app_line import AppError, line
+
+        try:
+            return line().ask("allowed")
+        except AppError as exc:
+            return {"why": str(exc)}
+
     def setup(self) -> dict[str, Any]:
         """What Doji needs, whether it is there, and what fixes it when it isn't."""
         settings = self.settings_store.get()
         if IS_MAC:
-            found = setup_check.report([*setup_check.check_mac(), *setup_check.check_agents(settings), setup_check.check_running_mac(REPO_ROOT, self.loaded)])
+            found = setup_check.report([*setup_check.check_mac(self._allowed()), *setup_check.check_agents(settings), setup_check.check_running_mac(REPO_ROOT, self.loaded)])
             return {**found, "mcp": script_command("register_mcp.sh")}
         binds = setup_check.hyprland_binds()
         found = setup_check.report([

@@ -14,7 +14,11 @@ import AppKit
     @Published private(set) var baseURL = ""
 
     let core = Core()
+    /// What only this app may do on the Mac; the core asks for it (Line.swift).
+    private(set) lazy var desk = Desk(core.words)
+    let overlay = Overlay()
     weak var companion: Companion?
+    private var line: Line?
     private var startProblem = ""
     private var serial = 0                             // the newest request owns the card
     private var process: Process?
@@ -68,12 +72,12 @@ import AppKit
     }
 
     private func launch() {
-        let new = Process(), said = Pipe()
+        let new = Process(), said = Pipe(), line = Line(desk.act)
         new.executableURL = core.python
         new.arguments = ["-m", "doji_linux"]
         new.currentDirectoryURL = core.folder
-        new.environment = ProcessInfo.processInfo.environment.merging(core.environment) { $1 }
-        new.standardInput = FileHandle.nullDevice
+        new.environment = ProcessInfo.processInfo.environment.merging(core.environment) { $1 }.merging(line == nil ? [:] : ["DOJI_APP_LINE": "0"]) { $1 }
+        new.standardInput = line?.theirs ?? FileHandle.nullDevice
         new.standardOutput = FileHandle.nullDevice
         new.standardError = said
         var last = ""
@@ -91,12 +95,20 @@ import AppKit
                 self.lost()
             }
         }
-        do { try new.run(); process = new } catch { startProblem = core.words.t("error.start", error.localizedDescription) }
+        do {
+            try new.run()
+            process = new
+            self.line = line
+            desk.line = line
+            try? line?.theirs.close()   // so the line ends when the core does
+            line?.start()
+        } catch { startProblem = core.words.t("error.start", error.localizedDescription) }
     }
 
     /// Doji's core goes with the app that started it.
     func stop() {
         listening?.cancel()
+        line?.end()   // it may wait for this thread, which waits for it
         if let process, process.isRunning {
             process.terminationHandler = nil
             process.terminate()
@@ -108,6 +120,11 @@ import AppKit
         listening?.cancel()
         baseURL = ""
         othersRun = false
+        line = nil
+        desk.hands.letGo()
+        desk.hands.watch(false)
+        overlay.hideHand()
+        overlay.hideOutline()
         take(run: ["state": "idle"])
     }
 
@@ -135,9 +152,12 @@ import AppKit
         case "snapshot": take(run: event.part("run"))
         case "run_state": take(run: event)
         case "settings": Task { await refreshSettings() }
+        case "highlight": overlay.outline(event.part("frame").box, seconds: event.number("holdSeconds"))
+        case "hide_hand": overlay.hideHand()
         case "begin_run": if inFlight == 0 { othersRun = true }
         case "thinking", "status_label": companion?.progress = Rules.plainLabel(event.text("label"))
         case "finish_run":
+            overlay.hideHand()
             // Requests sent from here get their answer from their own stream. This is for the rest.
             guard inFlight == 0 else { return }
             othersRun = false
@@ -162,7 +182,14 @@ import AppKit
 
     // MARK: requests
 
-    func submit(_ prompt: String) { send(["prompt": prompt, "preview": true], name: prompt) }
+    func submit(_ prompt: String, about context: [String: Any]? = nil) {
+        var body: [String: Any] = ["prompt": prompt, "preview": true]
+        if let context { body["contextId"] = context.text("id") }
+        send(body, name: prompt.isEmpty ? context?.text("defaultQuestion") ?? "" : prompt)
+    }
+    /// What is on the screen right now, for "ask about this". Nothing when the core isn't there.
+    func look() async -> [String: Any]? { await call("/v1/context/capture").map { $0.part("context") }.flatMap { $0.isEmpty ? nil : $0 } }
+    func leaveOutSelection(_ context: String) async -> [String: Any]? { await call("/v1/context/drop_selection", ["id": context]).map { $0.part("context") }.flatMap { $0.isEmpty ? nil : $0 } }
     func runPlan(_ id: String, name: String) { send(["planId": id], name: name) }
 
     private func send(_ body: [String: Any], name: String) {

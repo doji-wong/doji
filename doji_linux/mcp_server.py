@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .branding import APP_NAME, CONTRACT_VERSION, runtime_manifest_path
+from .branding import APP_NAME, CONTRACT_VERSION, IS_MAC, runtime_manifest_path
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -551,6 +551,17 @@ TOOL_TO_PATH: dict[str, str] = {
     "omarchy_action": "/v1/omarchy_action",
 }
 
+# These need Omarchy, or workspaces, which macOS lets no app touch.
+NOT_ON_A_MAC = {"omarchy_action", "switch_workspace", "move_to_workspace", "fetch_window"}
+
+
+def tools_here() -> list[dict[str, Any]]:
+    if not IS_MAC:
+        return TOOLS
+    said = json.dumps([t for t in TOOLS if t["name"] not in NOT_ON_A_MAC])
+    return json.loads(said.replace("AT-SPI2 ", "").replace("on Hyprland", "").replace("Hyprland ", ""))
+
+
 # Tools whose screenshot should be attached to the MCP result as an image content block.
 IMAGE_TOOLS = {"observe_desktop", "get_window_state", "screenshot_screen"}
 MAX_TREE_TEXT = 6000
@@ -701,7 +712,7 @@ def handle_rpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
 
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": tools_here()}}
 
     if method == "tools/call":
         tool_name = str(params.get("name") or "")

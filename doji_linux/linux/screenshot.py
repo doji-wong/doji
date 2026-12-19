@@ -27,6 +27,23 @@ class ScreenshotService:
     def _default_runner(args: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess:
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
 
+    def _missing(self) -> str:
+        """Why there can be no pictures, or ""."""
+        return "" if shutil.which("grim") else "grim is not installed (run: omarchy pkg add grim)."
+
+    def _take(
+        self, path: Path, scale: float, box: tuple[int, int, int, int], window: tuple[str, float] | None = None
+    ) -> subprocess.CompletedProcess:
+        """A picture of a part of the desktop, or of one window (handle, scale of its screen) with nothing that is on top of it."""
+        # Downscale inside grim (no PIL re-encode) and emit JPEG: ~15ms instead of ~230ms for a PNG,
+        # and a ~4x smaller payload when the image is attached to the model.
+        args = ["grim", "-t", "ppm"] if path.suffix == ".ppm" else ["grim", "-t", "jpeg", "-q", "82"]
+        if window is not None:
+            # grim scales a window's picture from its real pixels, not from logical ones.
+            return self._runner([*args, "-T", window[0], "-s", f"{scale / window[1]:.4f}", str(path)])
+        x, y, w, h = box
+        return self._runner([*args, "-g", f"{x},{y} {w}x{h}", "-s", f"{scale:.4f}", str(path)])
+
     def capture_window(
         self,
         window: dict[str, Any],
@@ -46,13 +63,13 @@ class ScreenshotService:
                 "captureError": None,
             }
 
-        if not shutil.which("grim"):
+        if missing := self._missing():
             return {
                 "status": "tool_missing",
                 "image": None,
                 "rawRetinaCapture": None,
                 "coordinateContract": None,
-                "captureError": "grim is not installed (run: omarchy pkg add grim).",
+                "captureError": missing,
             }
 
         frame = window.get("frameAppKit") or {}
@@ -79,9 +96,8 @@ class ScreenshotService:
         max_dimension: int = 1600,
     ) -> dict[str, Any]:
         """Capture a whole monitor (Hyprland `monitors -j` entry) in global logical coordinates."""
-        if not shutil.which("grim"):
-            return {"status": "tool_missing", "image": None, "rawRetinaCapture": None, "coordinateContract": None,
-                    "captureError": "grim is not installed (run: omarchy pkg add grim)."}
+        if missing := self._missing():
+            return {"status": "tool_missing", "image": None, "rawRetinaCapture": None, "coordinateContract": None, "captureError": missing}
         scale = float(output.get("scale") or 1.0) or 1.0
         x = int(output.get("x") or 0)
         y = int(output.get("y") or 0)
@@ -93,9 +109,8 @@ class ScreenshotService:
         self, x: int, y: int, w: int, h: int, *, max_dimension: int = 1920, alone: tuple[str, float] | None = None
     ) -> dict[str, Any]:
         """Capture any part of the desktop, given in global logical coordinates, or the window there."""
-        if not shutil.which("grim"):
-            return {"status": "tool_missing", "image": None, "rawRetinaCapture": None, "coordinateContract": None,
-                    "captureError": "grim is not installed (run: omarchy pkg add grim)."}
+        if missing := self._missing():
+            return {"status": "tool_missing", "image": None, "rawRetinaCapture": None, "coordinateContract": None, "captureError": missing}
         return self._capture_region(x, y, w, h, "view", "path", max_dimension, "grim_area", alone)
 
     def _capture_region(
@@ -116,29 +131,24 @@ class ScreenshotService:
         safe_token = "".join(ch for ch in state_token if ch.isalnum() or ch in "-_")[:24] or "shot"
         raw_path = self._out_dir / f"doji-{safe_token}-{stamp}.jpg"
 
-        geometry = f"{x},{y} {w}x{h}"
-        # Downscale inside grim (no PIL re-encode) and emit JPEG: ~15ms instead of ~230ms for a PNG,
-        # and a ~4x smaller payload when the image is attached to the model.
-        args = ["grim", "-t", "jpeg", "-q", "82"]
         # Always pin the scale so HiDPI outputs don't produce 2x images: image pixels == logical pixels
         # unless the window is larger than max_dimension.
         scale = min(1.0, max_dimension / float(max(w, h)))
         res = None
         only = self.only()
         if alone is not None:
-            # grim scales a window's picture from its real pixels, not from logical ones.
-            res = self._runner([*args, "-T", alone[0], "-s", f"{scale / alone[1]:.4f}", str(raw_path)])
+            res = self._take(raw_path, scale, (x, y, w, h), alone)
         if only is not None and (res is None or res.returncode != 0 or not raw_path.exists()):
             self._compose(only, (x, y, w, h), scale, raw_path)
         elif res is None or res.returncode != 0 or not raw_path.exists():
-            res = self._runner([*args, "-g", geometry, "-s", f"{scale:.4f}", str(raw_path)])
+            res = self._take(raw_path, scale, (x, y, w, h))
         if not raw_path.exists() or (only is None and res is not None and res.returncode != 0):
             return {
                 "status": "failed",
                 "image": None,
                 "rawRetinaCapture": None,
                 "coordinateContract": None,
-                "captureError": f"grim capture failed for region '{geometry}': {(res.stderr or '').strip() if res is not None else 'no picture'}",
+                "captureError": f"No picture of {w}x{h} at {x},{y}: {(res.stderr or '').strip() if res is not None else 'nothing came'}",
             }
 
         try:
@@ -195,7 +205,7 @@ class ScreenshotService:
                 continue
             part = path.with_suffix(".ppm")
             try:
-                done = self._runner(["grim", "-t", "ppm", "-T", handle, "-s", f"{scale / screen_scale:.4f}", str(part)])
+                done = self._take(part, scale, (wx, wy, ww, wh), (handle, screen_scale))
                 if done.returncode == 0:
                     with Image.open(part) as picture:
                         fitted = picture.convert("RGB").resize((max(1, round(ww * scale)), max(1, round(wh * scale))))

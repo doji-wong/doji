@@ -23,8 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="with --check: how long Doji may take to start")
     args = parser.parse_args(argv)
     if IS_MAC:
-        from .mac import shell_path
+        from .mac import app_line, shell_path
 
+        app_line.take()
         shell_path.add()
     if args.check:
         return from_terminal(args.wait)

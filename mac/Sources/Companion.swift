@@ -7,6 +7,7 @@ import SwiftUI
     @Published var fieldOpen = false
     @Published var field = ""
     @Published private(set) var focused = false      // the keyboard is Doji's
+    @Published private(set) var context: [String: Any]?   // what was on the screen at "ask about this"
     @Published private(set) var cardOpen = false
     @Published private(set) var card = Card()
     @Published private(set) var task = ""             // the running request, in a few words
@@ -48,8 +49,10 @@ import SwiftUI
     var pill: String {
         paused ? words.t("pill.paused") : showing ? words.t("pill.yourTurn") : yielding ? words.t("pill.waiting") : task.isEmpty ? words.t("pill.working") : task
     }
+    var selected: Int { fieldOpen ? Int(context?.number("selectionChars") ?? 0) : 0 }
     var chips: [String] {
         var list: [String] = []
+        if fieldOpen, let context { list.append([context.text("app"), context.text("title")].filter { !$0.isEmpty }.joined(separator: "  ·  ")) }
         if paused { list.append(service.pauseReason) }
         else if running, !fieldOpen, !showing, seconds >= 8 {
             let time = Rules.elapsed(seconds)
@@ -102,7 +105,7 @@ import SwiftUI
     func askFirst(_ question: [String: Any]?) {
         let open = cardOpen && card.kind == .question
         guard let question, !question.text("id").isEmpty else {
-            if open, card.questionId != Companion.folders { endQuestion() }
+            if open, ![Companion.folders, Companion.screen].contains(card.questionId) { endQuestion() }
             return
         }
         if open, card.questionId == question.text("id") { return }
@@ -119,10 +122,10 @@ import SwiftUI
 
     private static let folders = "folders"
 
-    /// When Doji starts, until the user has answered once.
+    /// When Doji starts, until the user has answered each once.
     func welcome() {
-        guard !service.core.mayLook, !UserDefaults.standard.bool(forKey: "askedForFolders") else { return }
-        askForFolders()
+        if !service.core.mayLook, !UserDefaults.standard.bool(forKey: "askedForFolders") { askForFolders() }
+        else if !Allowed.both, !UserDefaults.standard.bool(forKey: "askedForScreen") { askForScreen() }
     }
     func askForFolders() {
         var new = Card(kind: .question, text: words.t("mac.folders"))
@@ -130,6 +133,33 @@ import SwiftUI
         new.detail = words.t("mac.foldersWhy")
         new.yes = words.t("mac.allow")
         show(new)
+    }
+
+    private static let screen = "screen"
+    private var allowing: Timer?
+
+    func askForScreen() {
+        var new = Card(kind: .question, text: words.t("mac.screen"))
+        new.questionId = Companion.screen
+        new.detail = words.t("mac.screenWhy")
+        new.yes = words.t("mac.allow")
+        show(new)
+    }
+
+    /// One after the other, or macOS puts two questions on top of each other.
+    private func allowScreen() {
+        allowing?.invalidate()
+        let until = Date().addingTimeInterval(300)
+        var asked = false
+        if !Allowed.control { note(words.t("mac.allowControl")); Allowed.askForControl() }
+        allowing = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, Date() < until else { timer.invalidate(); return }
+                guard Allowed.control else { return }
+                if Allowed.pictures { timer.invalidate(); self.note(self.words.t("mac.screenOpen")); return }
+                if !asked { asked = true; self.note(self.words.t("mac.allowPictures")); Allowed.askForPictures() }
+            }
+        }
     }
 
     private func endQuestion() {
@@ -176,6 +206,16 @@ import SwiftUI
         if asking || paused || showing { fieldOpen = false; setFocus(true) } else { openField() }
     }
 
+    /// The hotkey for "ask about this". Look first, so it shows the window the user is in.
+    func askAboutScreen() {
+        leave(done: true)
+        Task {
+            context = await service.look()
+            openField()
+        }
+    }
+    func leaveOutSelection() { Task { if let id = context?.text("id"), let new = await service.leaveOutSelection(id) { context = new } } }
+
     func openField() {
         if !shown { perks += 1 }
         fieldOpen = true
@@ -192,7 +232,7 @@ import SwiftUI
     /// Give the keyboard back. `done` also puts away the card, unless it waits for an answer, and the typed words.
     func leave(done: Bool) {
         fieldOpen = false
-        if done { field = "" }
+        if done { field = ""; context = nil }
         if done, !asking { cardOpen = false }
         setFocus(false)
     }
@@ -206,9 +246,10 @@ import SwiftUI
 
     func submit() {
         let prompt = field.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
+        let about = context
+        guard !prompt.isEmpty || about != nil else { return }
         leave(done: service.offline.isEmpty)   // the words stay for the next try while Doji isn't running
-        service.submit(prompt)
+        service.submit(prompt, about: about)
     }
 
     // MARK: the buttons
@@ -232,7 +273,15 @@ import SwiftUI
             endQuestion()
             if was.questionId == Companion.folders {
                 UserDefaults.standard.set(true, forKey: "askedForFolders")
-                if yes { Task { note(words.t(await service.core.askForFolders() ? "mac.foldersOpen" : "mac.foldersClosed")) } }
+                Task {
+                    if yes { note(words.t(await service.core.askForFolders() ? "mac.foldersOpen" : "mac.foldersClosed")) }
+                    welcome()   // the next one, if there is one
+                }
+                return
+            }
+            if was.questionId == Companion.screen {
+                UserDefaults.standard.set(true, forKey: "askedForScreen")
+                if yes { allowScreen() }
                 return
             }
             service.answer(was.questionId, yes)

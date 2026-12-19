@@ -27,6 +27,7 @@ import SwiftUI
         service.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.draw() }.store(in: &watching)
         draw()
         Hotkeys.shared.add(kVK_ANSI_A) { [weak self] in self?.companion.summon() }
+        Hotkeys.shared.add(kVK_ANSI_D) { [weak self] in self?.companion.askAboutScreen() }
         Hotkeys.shared.add(kVK_Escape) { [weak self] in self?.service.cancel() }
         // Told to stop from outside: take the core along too.
         signal(SIGTERM, SIG_IGN)
@@ -34,6 +35,9 @@ import SwiftUI
         told.setEventHandler { NSApp.terminate(nil) }
         told.resume()
         stopSignal = told
+        let overlay = service.overlay, hands = service.desk.hands
+        hands.moved = { overlay.move($0, clicked: $1) }
+        hands.clearTheWay = { [weak self] in self?.window.stepAside(for: $0) ?? true }
         service.start()
     }
 
@@ -70,11 +74,13 @@ import SwiftUI
             menu.addItem(one)
         }
         add(words.t("bar.tooltip"), #selector(ask), "a", [.control, .option])
+        add(words.t("mac.askAboutScreen"), #selector(askAboutScreen), "d", [.control, .option])
         if service.running { add(words.t("button.stop"), #selector(stop), "\u{1b}", [.control, .option]) }
         menu.addItem(.separator())
         add(words.t("panel.name") + "…", #selector(openPanel))
         add(words.t(service.automations.flag("paused") ? "mac.resumeAutomations" : "mac.pauseAutomations"), #selector(toggleAutomations))
         if !service.core.mayLook { add(words.t("mac.allowFolders"), #selector(allowFolders)) }
+        if !Allowed.both { add(words.t("mac.allowScreen"), #selector(allowScreen)) }
         menu.addItem(.separator())
         add(words.t("mac.quit"), #selector(quit))
         item?.menu = menu
@@ -82,6 +88,8 @@ import SwiftUI
         item?.menu = nil
     }
     @objc private func ask() { companion.summon() }
+    @objc private func askAboutScreen() { companion.askAboutScreen() }
+    @objc private func allowScreen() { companion.askForScreen() }
     @objc private func stop() { service.cancel() }
     @objc private func openPanel() { panel.open("") }
     @objc private func toggleAutomations() { service.toggleAutomations() }

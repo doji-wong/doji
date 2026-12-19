@@ -16,8 +16,11 @@ struct CompanionView: View {
                 mark.zIndex(1)
                 if model.pillShown { pill }
             }
-            if model.pillShown, !model.chips.isEmpty {
-                HStack(spacing: 6) { ForEach(model.chips, id: \.self, content: chip) }
+            if model.pillShown, !model.chips.isEmpty || model.selected > 0 {
+                HStack(spacing: 6) {
+                    ForEach(model.chips, id: \.self, content: chip)
+                    if model.selected > 0 { selection }
+                }
             }
             if model.cardOpen {
                 cardView.padding(.top, 3).transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
@@ -49,7 +52,7 @@ struct CompanionView: View {
     private var pill: some View {
         HStack(spacing: 10) {
             if model.fieldOpen {
-                TextField(model.words.t("field.placeholder"), text: $model.field)
+                TextField(model.context?.text("defaultQuestion") ?? model.words.t("field.placeholder"), text: $model.field)
                     .textFieldStyle(.plain).focused($inField)
                     .frame(width: min(400, max(210, width(model.field, Look.title) + 12)))
                     .accessibilityLabel(model.words.t("field.name"))
@@ -78,6 +81,16 @@ struct CompanionView: View {
     private func chip(_ text: String) -> some View {
         Text(text).font(.system(size: Look.small)).lineLimit(1).frame(maxWidth: model.paused ? 480 : 300).fixedSize()
             .padding(.horizontal, 11).frame(height: 26).background(Glass(radius: 13, solid: solid))
+    }
+
+    private var selection: some View {
+        HStack(spacing: 6) {
+            Text(model.words.tn("chip.selected", model.selected))
+            Button { model.leaveOutSelection() } label: { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 18, height: 18).contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel(model.words.t("chip.dropSelection")).help(model.words.t("chip.dropSelection"))
+        }
+        .font(.system(size: Look.small)).fixedSize()
+        .padding(EdgeInsets(top: 0, leading: 11, bottom: 0, trailing: 5)).frame(height: 26).background(Glass(radius: 13, solid: solid))
     }
 
     // MARK: the card

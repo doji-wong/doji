@@ -12,10 +12,9 @@ from unittest.mock import Mock, patch
 from doji_linux import clones, config, setup_check
 from doji_linux.agent import prompt_library
 from doji_linux.branding import BUNDLED_PROMPTS_DIR, IS_MAC
-from doji_linux.desktop_service import DesktopService
 from doji_linux.linux import notifications, permissions, terminals
 from doji_linux.mac import shell_path
-from doji_linux.mac.windows import NOT_YET, MacWindows, browser_in
+from doji_linux.mac.windows import browser_in
 
 
 class CoreTests(unittest.TestCase):
@@ -29,14 +28,6 @@ class CoreTests(unittest.TestCase):
                 said = library.load(str(path.relative_to(BUNDLED_PROMPTS_DIR)))
                 self.assertNotRegex(said, r"(?i)omarchy|hyprland|arch linux", path.name)
             self.assertIn("own Mac", library.load("AGENT.md"))
-
-    def test_there_are_no_windows_yet_and_doji_says_so(self) -> None:
-        desktop = DesktopService(hyprland=MacWindows())
-        self.assertEqual(desktop.list_windows()["windows"], [])
-        self.assertIsNone(desktop.hyprland.active_window())
-        self.assertFalse(desktop.hyprland.session_locked())
-        with self.assertRaisesRegex(RuntimeError, NOT_YET):
-            desktop.switch_workspace("2")
 
     def test_the_browser_the_user_chose(self) -> None:
         chosen = {"LSHandlers": [{"LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "a"}, {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.google.chrome"}]}
@@ -78,7 +69,11 @@ class CoreTests(unittest.TestCase):
         self.assertNotIn("do shell script", " ".join(command[:-2]))
 
     def test_the_setup_names_nothing_from_omarchy(self) -> None:
-        self.assertTrue(setup_check.report(setup_check.check_mac())["ready"])
+        for allowed in ({"control": True, "pictures": True}, {"control": True, "pictures": False}, {"why": "No app."}):
+            checks = setup_check.check_mac(allowed)
+            self.assertTrue(setup_check.report(checks)["ready"])  # files work without the screen
+            self.assertEqual([c.ok for c in checks[1:]], [bool(allowed.get("control")), bool(allowed.get("pictures"))])
+            self.assertNotRegex(" ".join(c.detail for c in checks), r"(?i)omarchy|hyprland")
         with patch.object(permissions, "IS_MAC", True):
             self.assertNotRegex(json.dumps(permissions.probe_permissions("http://127.0.0.1:1")), r"(?i)hyprland|omarchy pkg")
 

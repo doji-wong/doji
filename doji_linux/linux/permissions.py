@@ -89,18 +89,25 @@ def check_atspi() -> tuple[bool, str]:
 
 
 def _on_a_mac(base_url: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Files and the shell work; the screen comes with Doji's Mac app (docs/ideas/macos.md)."""
+    """Files and the shell always work; the screen only through Doji's Mac app, when the user allowed it."""
+    from ..mac.app_line import AppError, line
+
+    try:
+        allowed = line().ask("allowed", timeout=2.0)
+    except AppError:
+        allowed = {}
+    control, pictures = bool(allowed.get("control")), bool(allowed.get("pictures"))
     agents = detect_coding_agents()
     here = [a["id"] for a in agents if a["available"]]
     permissions = {
-        "accessibility": {"granted": False, "promptable": False}, "screenRecording": {"granted": False, "promptable": False},
+        "accessibility": {"granted": control, "promptable": False}, "screenRecording": {"granted": pictures, "promptable": False},
         "checkedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "checkMs": 0.0, "platform": "macos",
         "capabilities": {"codingAgents": agents},
     }
     return permissions, {
         "ready": bool(here),
-        "summary": "Doji runs on this Mac. It can't see or use windows there yet.",
-        "agent": ["Use POST /v1/agent/run for work with files. Don't call the window, mouse and keyboard routes.",
+        "summary": "Doji runs on this Mac and can use the screen." if control and pictures else "Doji runs on this Mac. The user hasn't allowed it to use the screen yet.",
+        "agent": ["Use POST /v1/agent/run." if control and pictures else "Use POST /v1/agent/run for work with files. The screen needs the user's permission first.",
                   *([f"Web control is available at {base_url}/control."] if base_url else [])],
         "user": [] if here else [f"For requests beyond the built-in commands, install an agent: {ADD_AGENT}"],
     }

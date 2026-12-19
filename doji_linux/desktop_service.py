@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .branding import CONTRACT_VERSION, OPEN_COMMAND
+from .branding import CONTRACT_VERSION, IS_MAC, OPEN_COMMAND
 from .cursor_hub import CursorHub
 from .linux.atspi import AtspiBackend
 from .linux.hyprland import HyprlandBackend, monitor_box
@@ -42,7 +42,7 @@ KNOWN_SITES: dict[str, str] = {
 }
 
 
-_TERMINALS = ("foot", "kitty", "alacritty", "ghostty", "wezterm", "konsole", "xterm", "terminal", "console")
+_TERMINALS = ("foot", "kitty", "alacritty", "ghostty", "wezterm", "konsole", "xterm", "terminal", "console", "iterm", "warp")
 
 
 # Pointing: how big the box is when nobody says, how much text fits next to it, and how long it stays
@@ -309,7 +309,8 @@ class DesktopService:
             f = win.get("frameAppKit") or {}
             if win.get("isOnScreen") and f.get("x", 0) <= x < f.get("x", 0) + f.get("width", 0) and f.get("y", 0) <= y < f.get("y", 0) + f.get("height", 0):
                 hits.append(win)
-        hits.sort(key=lambda w: (not w.get("isFocused"), not w.get("floating")))
+        if not IS_MAC:  # there they come with the front one first
+            hits.sort(key=lambda w: (not w.get("isFocused"), not w.get("floating")))
         return hits[0] if hits else None
 
     def observe_desktop(

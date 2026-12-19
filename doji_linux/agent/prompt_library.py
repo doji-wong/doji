@@ -34,12 +34,19 @@ it is shown on a small card.
 # The prompts are written for Omarchy. On a Mac these parts of Doji's own files say something else.
 ON_A_MAC = {
     "user's own Arch Linux\nmachine (Omarchy, Hyprland, Wayland).": (
-        "user's own Mac\n(macOS, zsh). For now Doji can't see or use windows, the mouse or the keyboard there: use files, the shell,\n"
-        "`open_app` and `open_url`, and say so when a request needs the screen."
+        "user's own Mac\n(macOS, zsh)."
     ),
     "It runs Omarchy: Arch Linux with Hyprland.": "It is a Mac.",
     "repositioning a Hyprland window.)": "repositioning a window.)",
     "`music_control`, `omarchy_action`.": "`music_control`.",
+    "`switch_workspace`, `move_to_workspace`,\n   `toggle_fullscreen`, `close_window`, `set_window_frame`, `volume_control`,": "`toggle_fullscreen`, `close_window`, `set_window_frame`, `volume_control`,",
+    "`volume_control`, `music_control`, `switch_workspace`,\n   `move_to_workspace`, `toggle_fullscreen`,": "`volume_control`, `music_control`, `toggle_fullscreen`,",
+    "## Verifying\n": (
+        "On this Mac `ctrl+c`, `ctrl+v`, `ctrl+l` and so on press Command, which you can also write as `cmd`; in a terminal `ctrl` is Control.\n"
+        "`BackSpace` deletes to the left. Windows on another Space aren't listed: `open_app` goes there. Don't use `osascript` or\n"
+        "`screencapture`: they go around what the user allowed. If a tool says Doji may not use the screen yet, stop and tell the user.\n\n"
+        "## Verifying\n"
+    ),
     "`omarchy_action` (`spotlight`, `menu`, `apps`, `clipboard`, `theme`, `system`,\n   `lock`, `screenshot`), ": "",
     "local Arch Linux (Omarchy / Hyprland) desktop": "local desktop",
 }

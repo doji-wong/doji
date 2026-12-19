@@ -24,3 +24,8 @@ for _name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
 for _name in ("WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DISPLAY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"):
     os.environ.pop(_name, None)
 atexit.register(shutil.rmtree, RUNTIME_DIR, True)
+
+# The tests speak of Omarchy's apps on every computer. The Mac's names have tests of their own (test_mac_screen.py).
+from doji_linux.linux import hyprland  # noqa: E402
+
+hyprland.IS_MAC, hyprland.APP_ALIASES = False, hyprland.LINUX_ALIASES

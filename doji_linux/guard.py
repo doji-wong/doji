@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from .branding import IS_MAC
 from .linux.terminals import Terminal, look_inside
 from .run_gate import DONE, ENDED, LATE, NO, NOBODY, STILL_PAUSED, STOPPED, WAITING, YES, RunGate
 from .shell_commands import Danger, inspect, secret_path
@@ -50,19 +51,19 @@ _KEYBOARD = {"type_text", "clear_and_type", "press_key", "type_in_terminal", "fi
 _TYPING = {"type_text", "clear_and_type", "type_in_terminal"}
 
 _PASSWORD_WINDOW = re.compile(
-    r"pinentry|gcr-prompter|polkit|policykit|kwallet|askpass|keepass|1password|bitwarden|enpass|proton-?pass|lastpass", re.IGNORECASE)
+    r"pinentry|gcr-prompter|polkit|policykit|kwallet|askpass|keepass|1password|bitwarden|enpass|proton-?pass|lastpass|dashlane|keychain access|^passwords$", re.IGNORECASE)
 _PASSWORD_TITLE = re.compile(
     r"\b(?:authentication required|unlock (?:login )?(?:keyring|collection)|enter (?:your )?(?:password|passphrase|pin)|passphrase)\b", re.IGNORECASE)
 _MESSENGERS = re.compile(
     r"slack|discord|vesktop|webcord|telegram|whatsapp|signal|element|fractal|cinny|teams|messenger|caprine|beeper|ferdium|mattermost|"
-    r"thunderbird|betterbird|evolution|geary|mailspring|viber|wechat|dino|gajim|hexchat|messages\.google|mail\.google|hey\.com|instagram", re.IGNORECASE)
+    r"thunderbird|betterbird|evolution|geary|mailspring|viber|wechat|dino|gajim|hexchat|messages\.google|mail\.google|hey\.com|instagram|^(?:messages|mail|outlook|microsoft outlook|spark|line)$", re.IGNORECASE)
 _MESSENGER_TITLE = re.compile(
     r"\b(?:WhatsApp|Messenger|Slack|Discord|Telegram|Signal|Gmail|Outlook|Proton Mail|Yahoo Mail|Microsoft Teams|Google Chat|Google Messages|"
     r"Instagram|Viber|New message|Compose|Write:)", re.IGNORECASE)
-_BROWSERS = re.compile(r"chrom|firefox|edge|brave|zen|vivaldi|opera|librewolf|helium|epiphany|falkon|qutebrowser", re.IGNORECASE)
+_BROWSERS = re.compile(r"chrom|safari|\barc\b|orion|firefox|edge|brave|zen|vivaldi|opera|librewolf|helium|epiphany|falkon|qutebrowser", re.IGNORECASE)
 _CHECKOUT = re.compile(r"\b(?:check ?out|payment|place (?:your )?order|review (?:your )?order|order review|confirm (?:your )?(?:order|purchase))\b", re.IGNORECASE)
 _EDITORS = re.compile(r"code|cursor|zed|jetbrains|sublime|windsurf|kate|gedit", re.IGNORECASE)
-_FILE_MANAGERS = re.compile(r"nautilus|thunar|dolphin|nemo|pcmanfm|flea|caja|files", re.IGNORECASE)
+_FILE_MANAGERS = re.compile(r"finder|nautilus|thunar|dolphin|nemo|pcmanfm|flea|caja|files", re.IGNORECASE)
 
 _PRESSABLE = {"push button", "button", "menu item", "link", "toggle button", "split button"}
 _SENDS = re.compile(r"^(?:send(?:\b.*)?|post(?: (?:now|reply|comment))?|publish(?: now)?|tweet|submit(?:\b.*)?|share now|ipadala|i-post)$", re.IGNORECASE)
@@ -104,6 +105,16 @@ _YES_LABELS = {
     "empty": "Empty", "remove": "Remove", "uninstall": "Uninstall", "overwrite": "Overwrite", "replace": "Replace", "restart": "Restart",
     "reboot": "Restart", "run": "Run", "install": "Install", "close": "Close", "move": "Move", "change": "Change", "open": "Open",
 }
+
+
+# In Finder: delete at once, and empty the trash, with and without asking.
+_EMPTIES_TRASH = {f"ctrl+{held}{key}" for held in ("alt+", "shift+", "alt+shift+", "shift+alt+") for key in ("backspace", "delete")}
+
+
+def _as_ctrl(name: str) -> str:
+    """Command on a Mac is what Control is elsewhere, so the rules need only one name."""
+    held = name.split("+")
+    return "+".join(dict.fromkeys("ctrl" if h in ("cmd", "command", "super", "meta") else "alt" if h in ("option", "opt") else h for h in held[:-1])) + ("+" if len(held) > 1 else "") + held[-1]
 
 
 @dataclass(frozen=True)
@@ -408,6 +419,14 @@ class Guard:
 
     def _judge_key(self, window: dict[str, Any] | None, key: str) -> Verdict | None:
         name = key.strip().lower().replace(" ", "")
+        if IS_MAC:
+            name = _as_ctrl(name)
+            if name in _EMPTIES_TRASH and _FILE_MANAGERS.search(str((window or {}).get("bundleID") or "")):
+                return Verdict("ask", "Delete these files for good?", "", "Delete", about="delete")
+            if name in ("ctrl+shift+q", "ctrl+alt+shift+q"):
+                return Verdict("ask", "Log out? Unsaved work will be lost.", "", "Log out", about="power")
+            if name in ("ctrl+shift+d", "ctrl+enter", "ctrl+return") and _MESSENGERS.search(str((window or {}).get("bundleID") or "")):
+                return Verdict("check", "This may send a message.", about="send")
         bare = name.rsplit("+", 1)[-1]
         if bare in _RETURN:
             if self._is_terminal(window):
@@ -504,6 +523,8 @@ class Guard:
 
     def _note_key(self, key: str, place: str) -> None:
         name = key.strip().lower().replace(" ", "")
+        if IS_MAC:
+            name = _as_ctrl(name)
         if name.startswith("super+") or name == "xf86poweroff":  # opens something of Omarchy's
             self._typed.pop("menu", None)
             self._system_menu_at = self._clock() if name in ("super+escape", "xf86poweroff") else float("-inf")

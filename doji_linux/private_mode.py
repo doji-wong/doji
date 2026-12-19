@@ -206,6 +206,8 @@ class PrivateMode:
         mine = [c for c in here if app_class(c).lower() == app]
         if not mine or (own is not None and own not in mine):
             return False
+        if own is not None and "onTop" in own:  # macOS says which window is in front, and this one is brought there first
+            return True
         top = max(_height(c) for c in mine)
         return all(_height(c) < top for c in here if app_class(c).lower() != app)
 
@@ -217,6 +219,8 @@ def _box(client: dict[str, Any]) -> tuple[int, int, int, int]:
 
 def _height(client: dict[str, Any]) -> int:
     """How far in front a window is. Two of the same height: Doji can't tell which one is on top."""
+    if "onTop" in client:  # macOS knows
+        return int(client["onTop"])
     special = str((client.get("workspace") or {}).get("name") or "").startswith("special")
     return 4 * special + (2 if client.get("floating") else 1 if client.get("fullscreen") else 0)
 

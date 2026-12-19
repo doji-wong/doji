@@ -1,0 +1,154 @@
+import AppKit
+
+/// The line to Doji's core. macOS lets only this app see the screen and use the mouse and keyboard, so the core asks for each
+/// of it here: one line of JSON with a number, what to do and with what, and one line back with the same number.
+/// (doji_linux/mac/app_line.py is the other end.)
+///
+/// It is a pair of sockets without a name. The core gets one end as its standard input, so no other program can borrow
+/// what the user allowed Doji to do.
+final class Line: @unchecked Sendable {
+    /// For the new process. Close it here once the process has it.
+    let theirs: FileHandle
+    private let mine: Int32
+    private let writing = NSLock()
+    private var open = true
+    private let act: (String, [String: Any]) -> [String: Any]
+
+    init?(_ act: @escaping (String, [String: Any]) -> [String: Any]) {
+        var ends: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { return nil }
+        mine = ends[0]
+        theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+        self.act = act
+        for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+        var on: Int32 = 1
+        setsockopt(mine, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    func start() {
+        Thread.detachNewThread { [self] in
+            var waiting = Data(), room = [UInt8](repeating: 0, count: 65536)
+            while true {
+                let got = read(mine, &room, room.count)
+                if got < 0, errno == EINTR { continue }
+                if got <= 0 { break }
+                waiting.append(contentsOf: room[0..<got])
+                while let end = waiting.firstIndex(of: 10) {
+                    let line = Data(waiting[waiting.startIndex..<end])
+                    waiting = Data(waiting[waiting.index(after: end)...])
+                    guard let asked = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+                    // Each on its own: one app that doesn't answer must not hold up Stop.
+                    DispatchQueue.global(qos: .userInitiated).async { [self] in
+                        var said = act(asked.text("do"), asked)
+                        said["id"] = asked["id"]
+                        send(said)
+                    }
+                }
+            }
+            writing.lock(); open = false; Darwin.close(mine); writing.unlock()
+        }
+    }
+
+    /// An answer, or something that happened: the user touched the mouse.
+    func send(_ what: [String: Any]) {
+        guard JSONSerialization.isValidJSONObject(what), var data = try? JSONSerialization.data(withJSONObject: what) else { return }
+        data.append(10)
+        writing.lock()
+        defer { writing.unlock() }
+        guard open else { return }
+        data.withUnsafeBytes { bytes in
+            var at = 0
+            while at < bytes.count {
+                let sent = write(mine, bytes.baseAddress! + at, bytes.count - at)
+                if sent < 0, errno == EINTR { continue }
+                if sent <= 0 { return }
+                at += sent
+            }
+        }
+    }
+
+    /// Nothing more from the core: it is about to end.
+    func end() { writing.lock(); if open { shutdown(mine, SHUT_RDWR) }; writing.unlock() }
+}
+
+/// The two things macOS lets only the user allow, by hand, in System Settings.
+enum Allowed {
+    static var control: Bool { AXIsProcessTrusted() }
+    static var pictures: Bool { CGPreflightScreenCaptureAccess() }
+    static var both: Bool { control && pictures }
+
+    /// macOS shows its own question, with a button to the right page of System Settings.
+    static func askForControl() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+    static func askForPictures() { _ = CGRequestScreenCaptureAccess() }
+}
+
+/// What the core may ask for.
+final class Desk: @unchecked Sendable {
+    let windows = WindowList(), pictures = Camera(), hands = Hands(), elements: Elements
+    weak var line: Line?
+    private let words: Words
+
+    init(_ words: Words) {
+        self.words = words
+        elements = Elements(windows)
+        hands.noticed = { [weak self] kind in self?.line?.send(["event": "hands", "kind": kind]) }
+    }
+
+    /// Runs away from the main thread.
+    func act(_ what: String, _ a: [String: Any]) -> [String: Any] {
+        do {
+            switch what {
+            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures]
+            case "screens": return ["screens": Screens.all(), "locked": Screens.locked]
+            case "pointer":
+                let at = CGEvent(source: nil)?.location ?? .zero
+                return ["x": at.x, "y": at.y]
+            case "picture":
+                guard Allowed.pictures else { throw No(words.t("mac.noPictures")) }
+                return try pictures.take(a)
+            case "playing": return ["on": Sound.playing]
+            case "keepClipboard": return ["ok": Clipboard.keep()]
+            case "returnClipboard": Clipboard.giveBack(); return ["ok": true]
+            case "copy": Clipboard.put(a.text("text"), passing: a.flag("passing")); return ["ok": true]
+            case "clipboard": return Clipboard.read()
+            case "watch": hands.watch(a.flag("on")); return ["ok": true]
+            default: break
+            }
+            guard Allowed.control else { throw No(words.t("mac.noControl")) }
+            switch what {
+            case "windows": return ["windows": windows.list(), "menus": windows.menus()]
+            case "focus": try windows.focus(a.id("window"))
+            case "place": try windows.place(a.id("window"), a.box)
+            case "close": try windows.close(a.id("window"))
+            case "fullscreen": try windows.fullscreen(a.id("window"), a["on"] as? Bool)
+            case "tree": return try elements.tree(a.id("window"), most: Int(a.number("most")))
+            case "elementAt": return elements.at(pid_t(a.number("pid")), CGPoint(x: a.number("x"), y: a.number("y")))
+            case "focused": return elements.focused(pid_t(a.number("pid")))
+            case "selected": return elements.selected()
+            case "frame": return elements.frame(a.id("window"), Int(a.number("index")))
+            case "press": return try elements.press(a.id("window"), Int(a.number("index")), a.text("action"))
+            case "set": return try elements.set(a.id("window"), Int(a.number("index")), a.text("value"))
+            case "move": hands.move(CGPoint(x: a.number("x"), y: a.number("y")))
+            case "down": try hands.down(a.text("button"))
+            case "up": hands.up(a.text("button"))
+            case "scroll": try hands.scroll(right: Int(a.number("right")), down: Int(a.number("down")))
+            case "key": try hands.key(a.text("key"), a["with"] as? [String] ?? [])
+            case "type": hands.type(a.text("text"))
+            case "media": hands.media(a.text("key"))
+            default: throw No("Doji's app doesn't know “\(what)”.")
+            }
+            return ["ok": true]
+        } catch let no as No {
+            return ["error": no.why]
+        } catch {
+            return ["error": error.localizedDescription]
+        }
+    }
+}
+
+struct No: Error { let why: String; init(_ why: String) { self.why = why } }
+
+extension Dictionary where Key == String, Value == Any {
+    func id(_ key: String) -> CGWindowID { CGWindowID(exactly: number(key)) ?? 0 }
+    var box: CGRect { CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height")) }
+}
