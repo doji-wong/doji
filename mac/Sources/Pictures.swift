@@ -20,6 +20,7 @@ import SwiftUI
             ("plan", { c, _ in c.askPlan(["id": "p", "expiresAt": Date().timeIntervalSince1970 + 99, "steps": [["text": "open Mail", "undoable": true], ["text": "write to Ana about Friday", "undoable": true], ["text": "send it", "undoable": false]]]) }),
             ("question", { c, s in s.pretend("asking"); c.begin("Mail Ana"); c.askFirst(["id": "q", "text": "Send this message to Ana?", "detail": "Hi Ana, Friday at 10 works for me.", "yes": "Send"]) }),
         ]
+        pointer(into: folder)
         for dark in [false, true] {
             for (name, set) in states {
                 let service = Service(), model = Companion(service)
@@ -35,6 +36,30 @@ import SwiftUI
                 try? picture.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
             }
         }
+    }
+}
+
+extension Pictures {
+    /// The blue edge with the real pointer in it, on a plain window of its own, so nothing of the user's screen is in the picture.
+    /// Needs the permission to see the screen: `open -n Doji.app --args --draw <folder>`.
+    static func pointer(into folder: URL) {
+        let at = NSEvent.mouseLocation, top = NSScreen.screens.first?.frame.maxY ?? 0
+        let plain = NSWindow(contentRect: NSRect(x: at.x - 90, y: at.y - 90, width: 180, height: 180), styleMask: [.borderless], backing: .buffered, defer: false)
+        plain.backgroundColor = NSColor(white: 0.85, alpha: 1)
+        plain.level = .popUpMenu
+        plain.orderFrontRegardless()
+        let overlay = Overlay()
+        overlay.move(CGPoint(x: at.x, y: top - at.y), clicked: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        let now = NSEvent.mouseLocation
+        guard abs(now.x - at.x) < 30, abs(now.y - at.y) < 30 else { return plain.close() }   // the user is using it
+        let shot = Process()
+        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        shot.arguments = ["-C", "-x", "-R\(Int(at.x) - 50),\(Int(top - at.y) - 50),100,100", folder.appendingPathComponent("pointer.png").path]
+        try? shot.run()
+        shot.waitUntilExit()
+        plain.close()
+        overlay.hideHand()
     }
 }
 

@@ -165,7 +165,7 @@ never follows the pointer, and it never covers the bar.
 - A click that has to reach what is under the pill goes through it: the pill steps aside for a moment.
 
 **Cursor.** A blue arrow around the system pointer, only while acting. No label beside it: the pill already says
-what is happening.
+what is happening. On a Mac it is a thin blue edge around whatever shape the pointer has, and it stays with the pointer.
 
 In a game the arrow goes away when it is the user's turn: the board is theirs then.
 

@@ -31,8 +31,8 @@ Everything is in the first public version, but it is built in stages and each on
    asked for in stage 3, when Doji can use them.
 3. **It sees and acts.** Windows, pictures, clicks, typing, Stop, the user's hands, the guard's questions, private mode. *Tried in
    TextEdit: windows, pictures, elements, typing, shortcuts, the clipboard, clicks, scrolling. A job by Antigravity on the
-   screen worked, and private mode hid everything else. Still to try: Stop and the user's hands, the arrow and the outline, "ask
-   about this".*
+   screen worked, and private mode hid everything else. Escape twice stops it, and a hand on the mouse is
+   noticed (both tried with a stand-in). Still to try by hand: the hotkeys, the outline, "ask about this".*
 4. **The rest.** Voice, the pointing guide, games, automations at login, sounds.
 5. **Others can install it.** Free and open source, for Omarchy and macOS from one repository. On a Mac one command downloads
    the source and builds Doji there, so no paid Apple account is needed and macOS doesn't warn about an app from elsewhere.
@@ -61,7 +61,7 @@ A stage is done when it was tried on the real Mac, not when it compiles.
 ## To check
 
 - [x] Permissions stay after an update: they did after building again, with the fixed signature rule in `mac/build.sh`.
-- [ ] The user's own mouse and Doji's can be told apart in an event tap.
+- [x] The user's own mouse and Doji's can be told apart: Doji marks what it sends, and how far the pointer went is measured, because the event's own number can be empty.
 - [x] The agents' command-line programs are found (`mac/shell_path.py` asks the user's shell; to be tried from the Dock): an app started from the Dock doesn't have the terminal's PATH.
 - [ ] Screen Recording asks again from time to time on newer macOS versions. How often, and does a run survive it?
 

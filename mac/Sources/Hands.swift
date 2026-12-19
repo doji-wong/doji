@@ -140,23 +140,28 @@ final class Hands: @unchecked Sendable {
     // MARK: the user's hands
 
     private var watcher: Any?
-    private var seen = Noticed()
+    private var seen = Noticed(), lastAt = NSPoint.zero
     /// Only while Doji works. Of a key only that one was pressed is used, and whether it was Escape twice.
     func watch(_ on: Bool) {
         onMain {
             if let watcher { NSEvent.removeMonitor(watcher); self.watcher = nil }
             guard on else { return }
             seen = Noticed()
+            lastAt = NSEvent.mouseLocation
             let all: NSEvent.EventTypeMask = [
                 .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown,
                 .leftMouseUp, .rightMouseUp, .otherMouseUp, .scrollWheel, .keyDown,
             ]
             watcher = NSEvent.addGlobalMonitorForEvents(matching: all) { [weak self] event in
                 MainActor.assumeIsolated {
-                    guard let self, event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Self.ours else { return }
+                    guard let self else { return }
+                    // How far the pointer really went. The event's own number is empty when a program or a remote screen moves it.
+                    let at = NSEvent.mouseLocation, gone = abs(at.x - self.lastAt.x) + abs(at.y - self.lastAt.y)
+                    self.lastAt = at
+                    guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Self.ours else { return }
                     let kind: Noticed.Kind
                     switch event.type {
-                    case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged: kind = .move(abs(event.deltaX) + abs(event.deltaY))
+                    case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged: kind = .move(max(gone, abs(event.deltaX) + abs(event.deltaY)))
                     case .leftMouseDown, .rightMouseDown, .otherMouseDown: kind = .down
                     case .leftMouseUp, .rightMouseUp, .otherMouseUp: kind = .up
                     case .scrollWheel: kind = .wheel(abs(event.scrollingDeltaX) + abs(event.scrollingDeltaY))

@@ -1,12 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// Doji's hand: a blue arrow around the pointer where it acts, a ring when it clicks, and a blue outline around what it points at.
+/// Doji's hand: a blue edge around the pointer where it acts, whatever shape the pointer has, a ring when it clicks, and a blue outline around what it points at.
 /// Only there while something happens, and the mouse goes straight through. On Omarchy this is qml/DojiCursorOverlay.qml.
 @MainActor final class Overlay {
+    /// Counts from the top, as the places do. Said of the view: macOS takes back what is said of its layer.
+    private final class FromTheTop: NSView { override var isFlipped: Bool { true } }
     private let panel: NSPanel
-    private let arrow = CALayer(), ring = CAShapeLayer(), frame = CALayer()
-    private var resting: Timer?, closing: Timer?
+    private let arrow = CALayer(), edge = CALayer(), ring = CAShapeLayer(), frame = CALayer()
+    private var resting: Timer?, closing: Timer?, following: Timer?
+    private var shape = ""
     private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init() {
@@ -19,21 +22,12 @@ import SwiftUI
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
-        let view = NSView()
+        let view = FromTheTop()
         view.wantsLayer = true
-        view.layer?.isGeometryFlipped = true
         panel.contentView = view
 
-        // macOS draws its own pointer on top of this, so the blue one is a little bigger on every side, with a light edge.
-        let shape = CGMutablePath()
-        shape.addLines(between: [CGPoint(x: -4, y: -8), CGPoint(x: -4, y: 25.5), CGPoint(x: 4.2, y: 18.6), CGPoint(x: 17.5, y: 17.4)])
-        shape.closeSubpath()
-        for (color, wide) in [(NSColor.white, 7.0), (NSColor(Look.blue), 4.0)] {
-            let layer = CAShapeLayer()
-            (layer.path, layer.fillColor, layer.strokeColor, layer.lineWidth, layer.lineJoin) = (shape, color.cgColor, color.cgColor, wide, .round)
-            arrow.addSublayer(layer)
-        }
-        ring.path = CGPath(ellipseIn: CGRect(x: -28, y: -28, width: 56, height: 56), transform: nil)
+        arrow.addSublayer(edge)
+        ring.path = CGPath(ellipseIn: CGRect(x: -20, y: -20, width: 40, height: 40), transform: nil)
         (ring.fillColor, ring.strokeColor, ring.lineWidth, ring.opacity) = (nil, NSColor(Look.blue).cgColor, 2, 0)
         arrow.addSublayer(ring)
         let light = CALayer()
@@ -42,6 +36,45 @@ import SwiftUI
         (blue.borderColor, blue.borderWidth, blue.name) = (NSColor(Look.blue).cgColor, 3, "blue")
         for layer in [light, blue] { frame.addSublayer(layer) }
         for layer in [frame, arrow] { layer.opacity = 0; view.layer?.addSublayer(layer) }
+    }
+
+    static let wide = 4.0
+    /// macOS draws its own pointer on top, so this is the same shape, a little bigger on every side: blue, with a thin light edge.
+    static func around(_ cursor: NSCursor) -> NSImage {
+        let image = cursor.image, size = NSSize(width: image.size.width + 2 * wide, height: image.size.height + 2 * wide)
+        func flat(_ color: NSColor) -> NSImage {
+            NSImage(size: image.size, flipped: false) { box in
+                image.draw(in: box)
+                color.set()
+                box.fill(using: .sourceIn)
+                return true
+            }
+        }
+        return NSImage(size: size, flipped: false) { _ in
+            for (color, far) in [(NSColor.white, 3.0), (NSColor(Look.blue), 2.2)] {
+                let one = flat(color)
+                for step in 0..<24 {
+                    let turn = Double(step) / 24 * 2 * .pi
+                    one.draw(at: NSPoint(x: wide + cos(turn) * far, y: wide + sin(turn) * far), from: .zero, operation: .sourceOver, fraction: 1)
+                }
+            }
+            return true
+        }
+    }
+
+    /// The pointer moves between Doji's steps too, when the user takes the mouse, and it changes its shape over text.
+    private func follow() {
+        let cursor = NSCursor.currentSystem ?? .arrow, now = "\(cursor.image.size) \(cursor.hotSpot)"
+        let at = NSEvent.mouseLocation
+        change(0) {
+            if now != shape {
+                shape = now
+                let image = Self.around(cursor), sharp = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+                (edge.contents, edge.contentsScale) = (image.layerContents(forContentsScale: sharp), sharp)
+                edge.frame = CGRect(x: -cursor.hotSpot.x - Self.wide, y: -cursor.hotSpot.y - Self.wide, width: image.size.width, height: image.size.height)
+            }
+            arrow.position = CGPoint(x: at.x - panel.frame.minX, y: panel.frame.maxY - at.y)
+        }
     }
 
     /// The whole desktop, all screens: places are counted from the top left of the first one.
@@ -63,7 +96,11 @@ import SwiftUI
 
     func move(_ to: CGPoint, clicked: Bool) {
         stretch()
+        follow()
         change(0) { arrow.position = here(to); arrow.opacity = 1 }
+        if following == nil {
+            following = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.follow() } }
+        }
         if clicked, !still {
             let grow = CABasicAnimation(keyPath: "transform.scale"), fade = CABasicAnimation(keyPath: "opacity"), both = CAAnimationGroup()
             (grow.fromValue, grow.toValue, fade.fromValue, fade.toValue) = (0.4, 1, 0.9, 0)
@@ -107,7 +144,10 @@ import SwiftUI
 
     private func tidy() {
         DispatchQueue.main.asyncAfter(deadline: .now() + Look.leave + 0.05) { [weak self] in
-            guard let self, self.arrow.opacity == 0, self.frame.opacity == 0 else { return }
+            guard let self, self.arrow.opacity == 0 else { return }
+            self.following?.invalidate()
+            self.following = nil
+            guard self.frame.opacity == 0 else { return }
             self.panel.orderOut(nil)
         }
     }
