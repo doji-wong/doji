@@ -41,6 +41,70 @@ final class Hands: @unchecked Sendable {
         DispatchQueue.main.async { MainActor.assumeIsolated { self.moved(to, false) } }
     }
 
+    private static func ease(_ t: Double) -> Double {
+        t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    }
+
+    /// Smooth deadline-paced glide in a single IPC call (eliminates 15-30 Python round-trips per move).
+    func glide(to: CGPoint, durationMs: Int) {
+        let start = CGEvent(source: nil)?.location ?? at
+        let dx = Double(to.x - start.x), dy = Double(to.y - start.y), dist = hypot(dx, dy)
+        if dist < 4.0 || durationMs <= 0 {
+            move(to)
+            return
+        }
+        let durMs = max(60, min(600, durationMs))
+        let durSec = Double(durMs) / 1000.0
+        let steps = max(10, min(26, Int((Double(durMs) / 14.0).rounded())))
+        let arc = min(18.0, dist * 0.06)
+        let cx = (Double(start.x) + Double(to.x)) * 0.5 + (-dy / dist) * arc
+        let cy = (Double(start.y) + Double(to.y)) * 0.5 + (dx / dist) * arc
+        let t0 = ProcessInfo.processInfo.systemUptime
+        for i in 1...steps {
+            let t = Self.ease(Double(i) / Double(steps)), inv = 1.0 - t
+            let px = inv * inv * Double(start.x) + 2 * inv * t * cx + t * t * Double(to.x)
+            let py = inv * inv * Double(start.y) + 2 * inv * t * cy + t * t * Double(to.y)
+            move(CGPoint(x: px, y: py))
+            if i < steps {
+                let target = t0 + (Double(i) / Double(steps)) * durSec
+                let rem = target - ProcessInfo.processInfo.systemUptime
+                if rem > 0.001 { usleep(UInt32(rem * 1_000_000)) }
+            }
+        }
+    }
+
+    /// Full glide-to-start + press + eased drag + release in a single IPC call.
+    func drag(from: CGPoint, to: CGPoint, button: String, durationMs: Int, holdBeforeMs: Int, holdAfterMs: Int) throws {
+        let start = CGEvent(source: nil)?.location ?? at
+        let preDist = hypot(Double(from.x - start.x), Double(from.y - start.y))
+        if preDist >= 4.0 {
+            let preDur = Int(max(95.0, min(190.0, 90.0 + preDist * 0.09)).rounded())
+            glide(to: from, durationMs: preDur)
+        } else {
+            move(from)
+        }
+        usleep(25_000)
+        try down(button)
+        defer { up(button) }
+        if holdBeforeMs > 0 { usleep(UInt32(min(500, holdBeforeMs)) * 1000) }
+        let durMs = max(80, min(3000, durationMs > 0 ? durationMs : 300))
+        let durSec = Double(durMs) / 1000.0
+        let steps = max(14, min(36, Int((Double(durMs) / 14.0).rounded())))
+        let t0 = ProcessInfo.processInfo.systemUptime
+        for i in 1...steps {
+            let t = Self.ease(Double(i) / Double(steps))
+            let px = Double(from.x) + (Double(to.x) - Double(from.x)) * t
+            let py = Double(from.y) + (Double(to.y) - Double(from.y)) * t
+            move(CGPoint(x: px, y: py))
+            if i < steps {
+                let target = t0 + (Double(i) / Double(steps)) * durSec
+                let rem = target - ProcessInfo.processInfo.systemUptime
+                if rem > 0.001 { usleep(UInt32(rem * 1_000_000)) }
+            }
+        }
+        if holdAfterMs > 0 { usleep(UInt32(min(500, holdAfterMs)) * 1000) }
+    }
+
     private func ready() throws {
         let at = CGEvent(source: nil)?.location ?? self.at
         guard onMain({ clearTheWay(at) }) else { throw No("One of Doji's own windows is at that place. Only the user clicks there.") }

@@ -55,7 +55,10 @@ import WebKit
     private var returning: Timer?
 
     private func follow() {
-        if model.shown == up { return }
+        if model.shown == up {
+            if up, !isVisible { place(); orderFrontRegardless() }
+            return
+        }
         up = model.shown
         if up { place(); orderFrontRegardless() }
         else { DispatchQueue.main.asyncAfter(deadline: .now() + Look.leave + 0.03) { [weak self] in if self?.model.shown == false { self?.orderOut(nil) } } }

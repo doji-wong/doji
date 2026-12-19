@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..branding import CONTRACT_VERSION
-from ..desktop_service import DesktopService
+from ..desktop_service import KNOWN_SITES, DesktopService
 from ..linux.hyprland import APP_ALIASES
 from .classifier import is_desktop_observation_prompt, normalize_agent_text
 from .filipino import in_english
@@ -27,6 +27,25 @@ class HeuristicCommand:
     site: str | None = None
     action: str | None = None
     new_tab: bool = False
+    browser: str | None = None
+
+
+_BROWSER_NAMES = (
+    r"microsoft\s+edge|google\s+chrome|brave\s+browser|zen\s+browser|"
+    r"edge|chrome|chromium|safari|firefox|brave|arc|zen|vivaldi|opera|orion|librewolf|helium"
+)
+_TRAILING_BROWSER_RE = re.compile(rf"(?i)\s+(?:using|in|with|on)\s+(?:the\s+)?(?P<browser>{_BROWSER_NAMES})$")
+_WEB_SITES_RE = "|".join(re.escape(k) for k in sorted(KNOWN_SITES, key=len, reverse=True))
+
+
+def _strip_browser_phrase(text: str) -> tuple[str, str | None]:
+    """Strip a trailing browser qualifier like 'using edge' or 'in safari' and return (cleaned, browser)."""
+    m = _TRAILING_BROWSER_RE.search(text)
+    if not m:
+        return text, None
+    cleaned = text[: m.start()].strip()
+    cleaned = re.sub(r"(?i)[\s,]+(for me|please|pls)$", "", cleaned).strip()
+    return cleaned, m.group("browser").strip()
 
 
 def _strip_tab_phrase(text: str) -> tuple[str, bool | None]:
@@ -351,6 +370,10 @@ def parse_single_command(prompt: str) -> HeuristicCommand | None:
     # Browser navigation & search. Pages open in a new tab, so nothing the user has open is
     # replaced, unless they say "in this tab".
     web_prompt, tab_override = _strip_tab_phrase(original)
+    web_prompt, target_browser = _strip_browser_phrase(web_prompt)
+    # Handle "open youtube using edge in a new tab" / "open youtube in a new tab using edge" in either order.
+    if tab_override is None:
+        web_prompt, tab_override = _strip_tab_phrase(web_prompt)
     wants_new_tab = tab_override is not False
 
     # Direct YouTube playback
@@ -360,28 +383,31 @@ def parse_single_command(prompt: str) -> HeuristicCommand | None:
     if m:
         q = m.group(1).strip()
         if q and normalize_agent_text(q) not in _VAGUE_MEDIA_QUERIES:
-            return HeuristicCommand(intent="play_youtube", text=q, new_tab=wants_new_tab)
+            return HeuristicCommand(intent="play_youtube", text=q, new_tab=wants_new_tab, browser=target_browser)
 
     # Search YouTube / GitHub / Reddit
     m = re.match(r"(?i)^search\s+(youtube|github|reddit)\s+for\s+(.+)$", web_prompt)
     if m:
-        return HeuristicCommand(intent="search_site", site=m.group(1), text=m.group(2).strip(), new_tab=wants_new_tab)
+        return HeuristicCommand(intent="search_site", site=m.group(1), text=m.group(2).strip(), new_tab=wants_new_tab, browser=target_browser)
     m = re.match(r"(?i)^search\s+(.+?)\s+(?:on|in)\s+(youtube|github|reddit)$", web_prompt)
     if m:
-        return HeuristicCommand(intent="search_site", site=m.group(2), text=m.group(1).strip(), new_tab=wants_new_tab)
+        return HeuristicCommand(intent="search_site", site=m.group(2), text=m.group(1).strip(), new_tab=wants_new_tab, browser=target_browser)
     m = re.match(r"(?i)^search\s+(youtube|github|reddit)$", web_prompt)
     if m:
-        return HeuristicCommand(intent="open_url", target=m.group(1).strip(), new_tab=wants_new_tab)
+        return HeuristicCommand(intent="open_url", target=m.group(1).strip(), new_tab=wants_new_tab, browser=target_browser)
 
     # Web search
     m = re.match(r"(?i)^(?:search(?:\s+the\s+web|\s+web|\s+online|\s+google)?\s+for|google|look\s+up)\s+(.+)$", web_prompt)
     if m:
-        return HeuristicCommand(intent="search_web", text=m.group(1).strip(), new_tab=wants_new_tab)
+        return HeuristicCommand(intent="search_web", text=m.group(1).strip(), new_tab=wants_new_tab, browser=target_browser)
 
-    # Open obvious website / URL
-    m = re.match(r"(?i)^(?:open|visit|go\s+to)\s+(https?://\S+|\S+\.(?:com|org|io|dev|ai|net|so|app|gg)\S*|youtube|github|gmail|openai|chatgpt|claude|google|reddit|spotify|figma|notion)$", web_prompt)
+    # Open obvious website / URL (including "open medium using edge" or "open my gmail")
+    m = re.match(
+        rf"(?i)^(?:open|visit|go\s+to)\s+(?:(?:my|our)\s+)?(https?://\S+|\S+\.(?:com|org|io|dev|ai|net|so|app|gg)\S*|{_WEB_SITES_RE})$",
+        web_prompt,
+    )
     if m:
-        return HeuristicCommand(intent="open_url", target=m.group(1).strip(), new_tab=wants_new_tab)
+        return HeuristicCommand(intent="open_url", target=m.group(1).strip(), new_tab=wants_new_tab, browser=target_browser)
 
     # Window geometry: set frame / move / resize
     m = re.match(r"(?i)^set\s+frame\s+(.+?)\s+(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)$", original)
@@ -418,12 +444,29 @@ def parse_single_command(prompt: str) -> HeuristicCommand | None:
     if m:
         return HeuristicCommand(intent="highlight_window", target=m.group(1).strip())
 
-    # Open / switch to single app (guard against complex Cowork prompts like "open X and organize Y")
+    # Open / switch to single app (guard against complex Cowork prompts like "open X and organize Y" or "open X using Y")
     m = re.match(r"(?i)^(?:open|launch|start|switch\s+to|activate)\s+([a-zA-Z0-9\s\.\-_]{1,36})$", original)
     if m:
         target = _thing(m.group(1))
-        if not any(word in target.lower().split() for word in ("and", "with", "for", "from", "folder", "file", "files", "project", "repo")):
+        if not any(word in target.lower().split() for word in ("and", "with", "using", "in", "for", "from", "folder", "file", "files", "project", "repo")):
             return HeuristicCommand(intent="open_app", target=target)
+
+    # Common instant single-key editing shortcuts (in the focused window)
+    quick_key_map = {
+        "copy": "ctrl+c",
+        "copy that": "ctrl+c",
+        "copy this": "ctrl+c",
+        "paste": "ctrl+v",
+        "paste it": "ctrl+v",
+        "paste here": "ctrl+v",
+        "cut": "ctrl+x",
+        "select all": "ctrl+a",
+        "save": "ctrl+s",
+        "save file": "ctrl+s",
+        "save this": "ctrl+s",
+    }
+    if norm in quick_key_map:
+        return HeuristicCommand(intent="press_key", key=quick_key_map[norm])
 
     # Zoom, in the window that has the focus
     m = re.match(r"(?i)^zoom\s+(in|out)$", original)
@@ -508,13 +551,13 @@ def command_to_replayable_action(cmd: HeuristicCommand) -> dict[str, Any] | None
     if cmd.intent == "open_file":
         return {"tool": "open_file", "args": {"path": cmd.target or ""}}
     if cmd.intent == "open_url":
-        return {"tool": "open_url", "args": {"url": cmd.target or "", "newTab": bool(cmd.new_tab)}}
+        return {"tool": "open_url", "args": {"url": cmd.target or "", "newTab": bool(cmd.new_tab), **({"browser": cmd.browser} if cmd.browser else {})}}
     if cmd.intent == "search_web":
-        return {"tool": "search_web", "args": {"query": cmd.text or "", "newTab": bool(cmd.new_tab)}}
+        return {"tool": "search_web", "args": {"query": cmd.text or "", "newTab": bool(cmd.new_tab), **({"browser": cmd.browser} if cmd.browser else {})}}
     if cmd.intent == "search_site":
-        return {"tool": "search_site", "args": {"site": cmd.site or "YouTube", "query": cmd.text or "", "newTab": bool(cmd.new_tab)}}
+        return {"tool": "search_site", "args": {"site": cmd.site or "YouTube", "query": cmd.text or "", "newTab": bool(cmd.new_tab), **({"browser": cmd.browser} if cmd.browser else {})}}
     if cmd.intent == "play_youtube":
-        return {"tool": "play_youtube", "args": {"query": cmd.text or "", "newTab": bool(cmd.new_tab)}}
+        return {"tool": "play_youtube", "args": {"query": cmd.text or "", "newTab": bool(cmd.new_tab), **({"browser": cmd.browser} if cmd.browser else {})}}
     if cmd.intent == "open_app":
         return {"tool": "open_app", "args": {"app": cmd.target or ""}}
     if cmd.intent == "highlight_window":
@@ -772,26 +815,26 @@ class HeuristicAgentPlanner:
 
         if cmd.intent == "open_url":
             self._desktop.cursor.status(cid, f"Step 1: Opening {cmd.target}...")
-            res = self._checked(self._desktop.open_url(cmd.target or "", cursor=cursor, new_tab=cmd.new_tab))
-            steps.append({"index": 1, "tool": "open_url", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"url={cmd.target}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
+            res = self._checked(self._desktop.open_url(cmd.target or "", browser=cmd.browser, cursor=cursor, new_tab=cmd.new_tab))
+            steps.append({"index": 1, "tool": "open_url", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"url={cmd.target}, browser={cmd.browser}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
             return str(res["summary"])
 
         if cmd.intent == "search_web":
             self._desktop.cursor.status(cid, f"Step 1: Searching {cmd.text}...")
-            res = self._checked(self._desktop.search_web(cmd.text or "", cursor=cursor, new_tab=cmd.new_tab))
-            steps.append({"index": 1, "tool": "search_web", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"query={cmd.text}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
+            res = self._checked(self._desktop.search_web(cmd.text or "", browser=cmd.browser, cursor=cursor, new_tab=cmd.new_tab))
+            steps.append({"index": 1, "tool": "search_web", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"query={cmd.text}, browser={cmd.browser}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
             return str(res["summary"])
 
         if cmd.intent == "search_site":
             self._desktop.cursor.status(cid, f"Step {len(steps) + 1}: Searching {cmd.site}...")
-            res = self._checked(self._desktop.search_site(cmd.site or "YouTube", cmd.text or "", cursor=cursor, new_tab=cmd.new_tab))
-            steps.append({"index": len(steps) + 1, "tool": "search_site", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"site={cmd.site}, query={cmd.text}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
+            res = self._checked(self._desktop.search_site(cmd.site or "YouTube", cmd.text or "", browser=cmd.browser, cursor=cursor, new_tab=cmd.new_tab))
+            steps.append({"index": len(steps) + 1, "tool": "search_site", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"site={cmd.site}, query={cmd.text}, browser={cmd.browser}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
             return str(res["summary"])
 
         if cmd.intent == "play_youtube":
             self._desktop.cursor.status(cid, f"Step {len(steps) + 1}: Playing on YouTube...")
-            res = self._checked(self._desktop.play_youtube(cmd.text or "", cursor=cursor, new_tab=cmd.new_tab))
-            steps.append({"index": len(steps) + 1, "tool": "play_youtube", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"query={cmd.text}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
+            res = self._checked(self._desktop.play_youtube(cmd.text or "", browser=cmd.browser, cursor=cursor, new_tab=cmd.new_tab))
+            steps.append({"index": len(steps) + 1, "tool": "play_youtube", "ok": True, "summary": res["summary"], "targetWindow": res.get("windowID"), "request": f"query={cmd.text}, browser={cmd.browser}, newTab={cmd.new_tab}", "responsePreview": res["summary"]})
             return str(res["summary"])
 
         if cmd.intent == "open_app":

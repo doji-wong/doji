@@ -196,8 +196,10 @@ class PromptLibrary:
                     "`click` (`{\"window\":\"...\",\"x\":100,\"y\":200}`), `move_mouse` (`{\"window\":\"...\",\"x\":100,\"y\":200}`), "
                     "`pointer_drag` (`{\"window\":\"...\",\"fromX\":100,\"fromY\":200,\"toX\":300,\"toY\":200}`), "
                     "`type_text` (`{\"window\":\"...\",\"text\":\"...\"}`), `press_key` (`{\"window\":\"...\",\"key\":\"ctrl+t\"}`), "
-                    "`scroll` (`{\"window\":\"...\",\"direction\":\"down\",\"pages\":1}`), `wait` (`{\"seconds\":1}`), "
+                    "`scroll` (`{\"window\":\"...\",\"direction\":\"down\",\"pages\":2}`), `wait` (`{\"seconds\":1}`), "
                     "`get_window_state` (`{\"window\":\"...\"}`), `list_windows` (`{}`).\n"
+                    "To stay fast, use larger scroll steps (`\"pages\":3` when scanning a long page) and chain an action "
+                    "with `get_window_state` in one shell command (`curl ... && sleep 0.3 && curl ...`) instead of separate turns.\n"
                 )
         parts.append(self.load_for_interaction(f"tiers/{tier}.md", interaction_mode))
         if include_memory:

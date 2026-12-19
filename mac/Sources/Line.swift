@@ -116,7 +116,7 @@ final class Desk: @unchecked Sendable {
     func act(_ what: String, _ a: [String: Any]) -> [String: Any] {
         do {
             switch what {
-            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures, "microphone": Microphone.allowed == .authorized]
+            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures, "microphone": Microphone.allowed == .authorized, "nativeMotion": true]
             case "screens": return ["screens": Screens.all(), "locked": Screens.locked]
             case "pointer":
                 let at = CGEvent(source: nil)?.location ?? .zero
@@ -154,6 +154,16 @@ final class Desk: @unchecked Sendable {
             case "press": return try elements.press(a.id("window"), Int(a.number("index")), a.text("action"))
             case "set": return try elements.set(a.id("window"), Int(a.number("index")), a.text("value"))
             case "move": hands.move(CGPoint(x: a.number("x"), y: a.number("y")))
+            case "glide": hands.glide(to: CGPoint(x: a.number("x"), y: a.number("y")), durationMs: Int(a.number("durationMs")))
+            case "drag":
+                try hands.drag(
+                    from: CGPoint(x: a.number("fromX"), y: a.number("fromY")),
+                    to: CGPoint(x: a.number("toX"), y: a.number("toY")),
+                    button: a.text("button").isEmpty ? "left" : a.text("button"),
+                    durationMs: Int(a.number("durationMs")),
+                    holdBeforeMs: Int(a.number("holdBeforeMs")),
+                    holdAfterMs: Int(a.number("holdAfterMs"))
+                )
             case "down": try hands.down(a.text("button"))
             case "up": hands.up(a.text("button"))
             case "scroll": try hands.scroll(right: Int(a.number("right")), down: Int(a.number("down")))

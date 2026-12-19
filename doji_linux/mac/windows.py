@@ -68,7 +68,7 @@ class MacWindows(HyprlandBackend):
 
     def _all_clients(self) -> list[dict[str, Any]]:
         now = time.monotonic()
-        if self._clients_cache is None or now - self._clients_cache_ts >= 0.075:
+        if self._clients_cache is None or now - self._clients_cache_ts >= 0.20:
             try:
                 said = self._line.ask("windows")
             except AppError:

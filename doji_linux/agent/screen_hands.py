@@ -32,12 +32,12 @@ SAME_ENOUGH = 4.0  # average difference per pixel, of 255
 
 # How long the screen gets to change after the last step of a group, in seconds.
 SETTLE: dict[str, float] = {
-    "open_app": 0.6, "open_url": 1.5, "click": 0.35, "double_click": 0.5, "right_click": 0.3, "drag": 0.3,
-    "scroll": 0.25, "type": 0.12, "key": 0.35, "focus": 0.25, "close_window": 0.4, "workspace": 0.35,
-    "send_to_workspace": 0.35, "fullscreen": 0.35, "move": 0.2, "volume": 0.0, "media": 0.2, "wait": 0.0, "look": 0.0, "point": 0.1,
+    "open_app": 0.5, "open_url": 1.0, "click": 0.25, "double_click": 0.35, "right_click": 0.22, "drag": 0.2,
+    "scroll": 0.15, "type": 0.1, "key": 0.25, "focus": 0.18, "close_window": 0.35, "workspace": 0.3,
+    "send_to_workspace": 0.3, "fullscreen": 0.3, "move": 0.12, "volume": 0.0, "media": 0.15, "wait": 0.0, "look": 0.0, "point": 0.1,
     "your_turn": 0.0,
 }
-SUBMIT_SETTLE = 0.7
+SUBMIT_SETTLE = 0.5
 
 ACTIONS = tuple(SETTLE)
 

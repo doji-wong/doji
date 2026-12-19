@@ -388,10 +388,10 @@ class LinuxInputBackend:
                 on_step(x, y)
             return ok, err
 
-        # Natural human duration scaled gently by distance (~180-280ms default)
-        dur = duration_ms if duration_ms is not None else int(max(160, min(280, 150 + dist * 0.14)))
-        steps = max(12, min(28, int(round(dur / 14.0))))
-        step_sleep = (dur / 1000.0) / steps
+        # Crisp human duration scaled gently by distance (~100-190ms default)
+        dur = duration_ms if duration_ms is not None else int(max(100, min(190, 95 + dist * 0.09)))
+        steps = max(12, min(24, int(round(dur / 14.0))))
+        dur_s = dur / 1000.0
 
         # Subtle perpendicular Bézier control point so motion feels natural rather than robotic
         arc = min(18.0, dist * 0.06)
@@ -401,6 +401,7 @@ class LinuxInputBackend:
         cy = (sy + float(y)) * 0.5 + ny * arc
 
         last_err = ""
+        t0 = time.monotonic()
         for i in range(1, steps + 1):
             t = self._cubic_ease_in_out(i / steps)
             inv = 1.0 - t
@@ -412,8 +413,10 @@ class LinuxInputBackend:
                 return False, last_err
             if on_step is not None:
                 on_step(px, py)
-            if i < steps and step_sleep > 0:
-                self._sleep(step_sleep)
+            if i < steps and dur_s > 0:
+                rem = (t0 + (i / steps) * dur_s) - time.monotonic()
+                if rem > 0.001:
+                    self._sleep(rem)
         return True, ""
 
     @staticmethod
