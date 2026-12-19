@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Doji Docs — Open-Source Desktop AI Agent</title>
+  <meta name="description" content="Install, architecture, tech stack, and safety guide for Doji — an open-source desktop AI agent for macOS and Omarchy Linux.">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" type="image/png" href="assets/doji.png">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <main class="land" id="chapters">
+    <section class="land-in" aria-labelledby="land-title">
+      <h1 id="land-title" class="visually-hidden" data-title="">Doji Docs</h1>
+      <div class="land-grid">
+        <div class="book-stage" id="book">
+          <div class="book-glow" aria-hidden="true"><i></i><i></i><i></i></div>
+          <a class="book-link" href="chapter.html?c=install" aria-label="Doji Docs. Start reading.">
+            <div class="book">
+              <div class="book-face book-front">
+                <svg class="book-art" viewBox="0 0 360 500" aria-hidden="true">
+                  <defs>
+                    <pattern id="book-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+                      <path d="M20 0H0V20" fill="none" stroke="#1d1d1f" stroke-width=".5" opacity=".35"></path>
+                    </pattern>
+                    <linearGradient id="book-fade" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stop-color="#fff"></stop>
+                      <stop offset=".42" stop-color="#fff" stop-opacity=".75"></stop>
+                      <stop offset=".66" stop-color="#fff" stop-opacity="0"></stop>
+                    </linearGradient>
+                    <mask id="book-mask"><rect width="360" height="500" fill="url(#book-fade)"></rect></mask>
+                  </defs>
+                  <g mask="url(#book-mask)" fill="none" stroke="#1d1d1f" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect width="360" height="500" fill="url(#book-grid)" stroke="none" opacity=".25"></rect>
+                    <!-- Companion pill & desktop window wireframe -->
+                    <g opacity=".26">
+                      <circle cx="180" cy="48" r="14" stroke="#408FF4" stroke-width="2"></circle>
+                      <rect x="132" y="70" width="96" height="20" rx="10" stroke="#408FF4" stroke-width="1.4"></rect>
+                      <rect x="34" y="106" width="292" height="162" rx="14"></rect>
+                      <circle cx="50" cy="122" r="3.5" fill="#1d1d1f" stroke="none"></circle>
+                      <circle cx="62" cy="122" r="3.5" fill="#1d1d1f" stroke="none"></circle>
+                      <circle cx="74" cy="122" r="3.5" fill="#1d1d1f" stroke="none"></circle>
+                      <path d="M34 136h292"></path>
+                      <rect x="52" y="152" width="112" height="44" rx="10" stroke="#408FF4" stroke-width="1.8" stroke-dasharray="4 3"></rect>
+                      <rect x="178" y="152" width="130" height="20" rx="6"></rect>
+                      <rect x="178" y="182" width="94" height="14" rx="5"></rect>
+                      <path d="M52 214h240M52 228h188M52 242h142"></path>
+                      <!-- Pointer arrow -->
+                      <path d="M150 184l0 22l6-6l5 10l4-2l-5-10h8z" fill="#fff" stroke="#408FF4" stroke-width="1.6"></path>
+                    </g>
+                    <!-- Code lines -->
+                    <g opacity=".28" stroke="none" fill="#1d1d1f" font-family="ui-monospace, 'SF Mono', Menlo, monospace" font-size="9.5">
+                      <text x="36" y="294">$ curl -fsSL .../install_mac.sh | sh</text>
+                      <text x="36" y="310">gate  -> private_mode -> guard -> undo</text>
+                      <text x="36" y="326">127.0.0.1:4747  [256-bit local key]</text>
+                    </g>
+                  </g>
+                </svg>
+                <div class="book-cover-text">
+                  <img class="book-dog-mark" src="assets/doji.png" alt="" width="52" height="52">
+                  <p class="book-title">Doji <span class="book-num">Docs</span></p>
+                  <p class="book-sub" data-cover=""></p>
+                  <p class="book-author"><span class="book-by">open source ·</span> <span data-author-name="">MIT License</span></p>
+                </div>
+              </div>
+              <div class="book-face book-spine"><span data-title="">Doji Docs</span><i aria-hidden="true"></i><b data-author-name="">MIT License</b></div>
+              <div class="book-face book-pages"></div>
+              <div class="book-face book-top"></div>
+              <div class="book-face book-bottom"></div>
+              <div class="book-face book-back"></div>
+            </div>
+          </a>
+          <div class="book-shadow" aria-hidden="true"></div>
+        </div>
+
+        <div class="imsg" id="thanks" role="group" aria-label="Welcome to Doji Docs"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="assets/content.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

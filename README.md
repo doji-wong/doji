@@ -81,8 +81,12 @@ In Doji's text field, use `Ctrl + ,` for Settings and `Ctrl + Z` for Undo. On ma
 3. Enter passwords and verification codes yourself. Review shared skills before running them. Even text on a web page can mislead an agent.
 4. Commit your work before a large edit. Undo can restore backed-up files for seven days. It can't unsend a message.
 
+## Documentation
+
+Open [docs/index.html](docs/index.html) in a browser (or enable GitHub Pages from `/docs`) for the interactive handbook covering install, architecture, tech stack, safety, and contributing.
+
 ## Disclaimer
 
 Doji acts on your computer and can make mistakes. You're responsible for what it does under your accounts. The [MIT License](LICENSE) provides Doji without warranty.
 
-[Report a security issue privately](SECURITY.md) · [Contribute](CONTRIBUTING.md) · [Design notes](docs/DESIGN.md) · [Benchmarks](docs/BENCHMARKS.md)
+[Handbook](docs/index.html) · [Report a security issue privately](SECURITY.md) · [Contribute](CONTRIBUTING.md) · [Design notes](docs/DESIGN.md) · [Benchmarks](docs/BENCHMARKS.md)
