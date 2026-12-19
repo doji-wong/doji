@@ -25,8 +25,10 @@ Mac gets its own small native app, written in Swift, for what only macOS can do.
 Everything is in the first public version, but it is built in stages and each one can be tried:
 
 1. **The core runs.** Starts on the Mac, passes the shared tests there, file jobs with Undo, plans, browser panel. *Works on an Intel
-   Mac with macOS 15 (December 2026), tried with a stand-in for the agent. Left: a job with a real agent.*
-2. **It is a Mac app.** The dog, the pill, the card, the hotkeys, the menu bar, and the two permissions asked for in plain words.
+   Mac with macOS 15 (December 2026), with Antigravity as the agent.*
+2. **It is a Mac app.** The dog, the pill, the card, the hotkeys, the menu bar. *Built (`mac/`) and running; the user has to say
+   whether it looks and feels right.* Control+Option+A asks, Control+Option+Escape stops. The two permissions for the screen are
+   asked for in stage 3, when Doji can use them.
 3. **It sees and acts.** Windows, pictures, clicks, typing, Stop, the user's hands, the guard's questions, private mode.
 4. **The rest.** Voice, the pointing guide, games, automations at login, sounds.
 5. **Others can install it.** Signed and checked by Apple, with an installer and updates.
@@ -38,6 +40,9 @@ A stage is done when it was tried on the real Mac, not when it compiles.
 - **Folders can be closed.** macOS asks the user before a program may read Desktop, Documents, Downloads or the trash. If the user says
   yes during a job, everything in them would look new, and Undo would have thrown it away. A folder Doji couldn't read now counts as
   unknown.
+- **Music, TV and Photo Booth keep their libraries in the user's folders**, and macOS stops a program that looks there until the
+  user answers. Doji leaves them out, and no folder can hold up a job for more than a few seconds.
+- **Agents keep their sign-in in the keychain**, which a session over SSH can't open. Try agents through the app.
 - **New programs start slowly once.** macOS checks each one the first time, about a second, one after the other.
 - **The system's Python is too old** (3.9), so Doji brings its own.
 

@@ -70,6 +70,11 @@ def data_dir() -> Path:
     return _migrated(base)
 
 
+def folders_allowed_path() -> Path:
+    """Written by Doji's Mac app once the user let it look into Desktop, Documents and Downloads."""
+    return data_dir() / "folders-allowed"
+
+
 def tts_runtime_dir() -> Path:
     override = os.environ.get("DOJI_TTS_RUNTIME_DIR")
     if override:

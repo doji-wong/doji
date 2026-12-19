@@ -312,6 +312,7 @@ class TestPlannerTiers(unittest.TestCase):
 
         for result, said, expected in (
             (*claude("Not logged in · Please run /login"), "Claude isn't signed in. Run this in a terminal: claude auth login"),
+            (*claude("unexpected status 402 Payment Required, auth error code: deactivated_workspace"), "Claude is signed in to a ChatGPT workspace that was closed. Sign in with another account. Run this in a terminal: claude auth login"),
             (*claude("API Error: 401 OAuth token has expired."), "Claude isn't signed in. Run this in a terminal: claude auth login"),
             (*claude("You've hit your weekly limit · resets 1pm"), "Claude couldn't finish this: You've hit your weekly limit · resets 1pm"),
             (*ask("agy", {"event": "result", "result": {"status": "ERROR", "response": "", "error": "authentication failed or timed out"}}),

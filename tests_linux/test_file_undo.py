@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -34,6 +35,9 @@ class InAHome(unittest.TestCase):
         self.home = self.top / "home"
         self.trash = self.top / "trash"
         self.trash.mkdir()
+        allowed = patch.object(file_undo, "folders_allowed_path", return_value=self.top)   # a Mac's user said yes
+        allowed.start()
+        self.addCleanup(allowed.stop)
         self.keeper = FileKeeper(self.home / ".local/share/doji/undo", self.home, self.to_trash)
         for name, text in {
             "Downloads/a.pdf": "a", "Downloads/b.pdf": "b", "Downloads/c.txt": "c", "Documents/notes.txt": "old notes",
@@ -248,6 +252,41 @@ class LimitsTests(InAHome):
             # And the other way: closed afterwards, its files are not gone.
             record = self.job(lambda: closed.append(str(self.home / "Documents")))
         self.assertIsNone(record)
+
+    def test_a_folder_that_never_answers_doesn_t_hold_up_the_job(self) -> None:
+        real, answer, hung = os.scandir, threading.Event(), str(self.home / "Documents/site")
+        self.addCleanup(answer.set)
+
+        def scandir(path: Any) -> Any:
+            if str(path) == hung and threading.current_thread().name == "doji-copies":
+                answer.wait(10)
+            return real(path)
+
+        with patch.object(file_undo.os, "scandir", side_effect=scandir), patch.object(file_undo, "NO_ANSWER_SECONDS", 0.1):
+            started = time.monotonic()
+            record = self.job(lambda: self.write("Documents/notes.txt", "new"))
+        self.assertLess(time.monotonic() - started, 2)
+        assert record is not None
+        self.assertEqual(record["description"], "Changed notes.txt")   # and nothing in the folder that hung
+
+    def test_a_path_before_a_colon_is_a_path(self) -> None:
+        self.assertEqual(self.keeper.named(f"In {self.home}/Documents: sort them"), [str(self.home / "Documents")])
+
+    def test_a_mac_s_media_is_left_alone(self) -> None:
+        self.write("Music/Music/Media/a.mp3", "x")
+        with patch.object(file_undo, "IS_MAC", True):
+            self.assertIsNone(self.job(lambda: self.write("Music/Music/Media/b.mp3", "y")))
+            self.assertIsNotNone(self.job(lambda: self.write("Music/mine.mp3", "y")))
+
+    def test_a_mac_isn_t_asked_about_folders_in_the_middle_of_a_job(self) -> None:
+        allowed = self.top / "allowed"
+        with patch.object(file_undo, "IS_MAC", True), patch.object(file_undo, "folders_allowed_path", return_value=allowed), \
+                patch.object(file_undo.os, "scandir", wraps=os.scandir) as looked:
+            self.assertIsNone(self.job(lambda: self.write("Documents/notes.txt", "new")))
+            self.assertNotIn(str(self.home / "Documents"), [str(c.args[0]) for c in looked.call_args_list])
+            self.assertIsNotNone(self.job(lambda: self.write("Documents/notes.txt", "newer"), f"tidy {self.home}/Documents"))
+            allowed.touch()
+            self.assertIsNotNone(self.job(lambda: self.write("Documents/notes.txt", "newest")))
 
     def test_an_app_s_own_library_is_left_alone(self) -> None:
         self.write("Pictures/Photos Library.photoslibrary/originals/1.jpg", "x")

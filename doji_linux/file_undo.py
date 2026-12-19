@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import quote
 
-from .branding import IS_MAC, data_dir
+from .branding import IS_MAC, data_dir, folders_allowed_path
 from .clones import clone
 
 KEEP_SECONDS = 7 * 86400
@@ -43,11 +43,15 @@ KEEP_BYTES = 10 * 1024**3   # and never more than a tenth of the free space; the
 # Looking before a job. Folders the request names get more time than the others.
 LOOK_SECONDS, LOOK_NAMED_SECONDS = 1.0, 8.0
 LOOK_AGAIN_SECONDS = 10.0
+# A folder may not answer at all: a sleeping server, or a Mac that waits for the user to allow it. The job doesn't wait longer.
+NO_ANSWER_SECONDS = 4.0
 MAX_FILES = 40_000
 # Where a copy can't share its data, it costs time and space.
 PLAIN_FILE_BYTES, PLAIN_JOB_BYTES = 20 * 1024**2, 200 * 1024**2
 
 USER_FOLDERS = ("Desktop", "Downloads", "Documents", "Pictures", "Movies" if IS_MAC else "Videos", "Music", "Projects", ".config/hypr")
+# macOS asks the user before a program may look into these, and the program waits for the answer.
+ASKS_FIRST = ("Desktop", "Documents", "Downloads")
 # Anyone can fill these again.
 REBUILT = {"node_modules", "__pycache__", "venv", "target", "dist", "build"}
 # What apps keep for themselves: one thing to the user, thousands of files inside.
@@ -117,6 +121,8 @@ class Seen:
     folders: dict[str, list[int]] = field(default_factory=dict)      # path -> inode, mode; looked through completely
     skipped: dict[str, int] = field(default_factory=dict)            # path -> inode; there, but not looked into
     absent: list[str] = field(default_factory=list)                  # where a command may have put something
+    over: bool = False                                               # nothing is added anymore
+    lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def as_json(self) -> dict[str, Any]:
         return {"files": self.files, "folders": self.folders, "skipped": self.skipped, "absent": self.absent}
@@ -150,7 +156,10 @@ def _counts(path: str, home: str) -> bool:
 
 
 def _not_the_users(name: str, folder: str, home: str) -> bool:
-    return bool(APP_OWNED.search(name)) or (IS_MAC and name == "Library" and folder == home)
+    if APP_OWNED.search(name):
+        return True
+    # On a Mac these are the Music, TV and Photo Booth apps' own, and macOS asks before another program looks.
+    return IS_MAC and (name == "Photo Booth Library" or os.path.join(folder, name) in {os.path.join(home, p) for p in ("Library", "Music/Music", "Movies/TV")})
 
 
 def look(
@@ -193,6 +202,7 @@ def look(
         except OSError:
             continue   # Doji may not look into it
         inside: dict[str, dict[str, Any]] = {}
+        later: dict[str, int] = {}
         for entry in entries:
             try:
                 st = entry.stat(follow_symlinks=False)
@@ -204,15 +214,21 @@ def look(
                 if entry.name in REBUILT or (dotted and not hidden) or st.st_dev != disk or _not_the_users(entry.name, folder, home):
                     if entry.path not in seen.folders:
                         seen.skipped.setdefault(entry.path, st.st_ino)
-                else:
+                elif entry.path not in seen.folders and entry.path not in leave_out:
                     waiting.append((entry.path, disk))
+                    later[entry.path] = st.st_ino   # not looked into yet
             elif _counts(entry.path, home) and entry.path not in seen.files:
                 if (one := _entry(entry.path, st, copier)) is not None:
                     inside[entry.path] = one
         # Only now: should something go wrong halfway, the folder stays one that wasn't looked through.
-        seen.files.update(inside)
-        seen.folders[folder] = [here.st_ino, stat.S_IMODE(here.st_mode)]
-        seen.skipped.pop(folder, None)
+        with seen.lock:
+            if seen.over:
+                return seen
+            seen.files.update(inside)
+            seen.folders[folder] = [here.st_ino, stat.S_IMODE(here.st_mode)]
+            seen.skipped.pop(folder, None)
+            for path, ino in later.items():
+                seen.skipped.setdefault(path, ino)
     return seen
 
 
@@ -351,13 +367,15 @@ def trash(path: str) -> None:
 class FileJob:
     """One job: the copies made before it, and after it the steps that put everything back."""
 
-    def __init__(self, keeper: FileKeeper, folder: Path, roots: list[str], before: Seen, looking: threading.Thread) -> None:
+    def __init__(self, keeper: FileKeeper, folder: Path, roots: list[str], before: Seen, looking: threading.Thread, leave_out: set[str]) -> None:
         self._keeper, self.folder, self._roots, self._before = keeper, folder, roots, before
-        self._looking = looking
+        self._looking, self._leave_out = looking, leave_out
 
     def finish(self, label: str = "") -> dict[str, Any] | None:
         """Look again. The record of what changed, or None when nothing did (and then nothing is kept)."""
-        self._looking.join()
+        self._looking.join(NO_ANSWER_SECONDS)
+        with self._before.lock:
+            self._before.over = True   # what still hangs stays unknown
         with self._keeper._lock:
             self._keeper._open.discard(self.folder.name)
         try:
@@ -387,7 +405,7 @@ class FileJob:
         # Where the look before didn't get to, nothing is known, so nothing there counts as new.
         roots = [p for p in self._roots if p in before.folders or p in before.files]
         now = look(
-            roots, None, seconds=LOOK_AGAIN_SECONDS, not_into=not_into, leave_out=self._keeper.leave_out,
+            roots, None, seconds=LOOK_AGAIN_SECONDS, not_into=not_into, leave_out=self._leave_out,
             home=self._keeper.home, max_files=MAX_FILES * 2,
         )
         # What the hook saw may be hidden, or somewhere else.
@@ -440,7 +458,7 @@ class FileKeeper:
         """The folders and files a request names, by path or by the name of a folder in the home folder."""
         found = []
         for path in _PATH.findall(request):
-            path = os.path.normpath(self.home + path[1:] if path.startswith("~") else path).rstrip(".")
+            path = os.path.normpath(self.home + path[1:] if path.startswith("~") else path).rstrip(".:!?")
             if path.startswith(self.home + "/") and os.path.lexists(path):
                 found.append(os.path.realpath(path))
         words = set(re.findall(r"[\w-]+", _PATH.sub(" ", request).lower()))
@@ -473,6 +491,10 @@ class FileKeeper:
         # The top of the home folder comes last, so its other folders get what is left of the time.
         others = [*([work] if work and work != os.path.realpath(self.home) else []), *(os.path.join(self.home, f) for f in USER_FOLDERS), self.home]
         others = [p for p in dict.fromkeys(others) if os.path.isdir(p) and not os.path.islink(p)] if look_around else []
+        leave_out = self.leave_out | {os.path.join(self.home, f) for f in ASKS_FIRST if IS_MAC and not folders_allowed_path().exists()}
+        # What the request names is looked at in any case: then the user knows what macOS asks about.
+        leave_out -= set(named)
+        others = [p for p in others if p not in leave_out]
         copier, seen = Copier(folder), Seen()
         try:
             look(named, copier, seconds=LOOK_NAMED_SECONDS, seen=seen, leave_out=self.leave_out)
@@ -481,7 +503,7 @@ class FileKeeper:
 
         def rest() -> None:
             try:
-                look(others, copier, seconds=LOOK_SECONDS, seen=seen, leave_out=self.leave_out, home=self.home)
+                look(others, copier, seconds=LOOK_SECONDS, seen=seen, leave_out=leave_out, home=self.home)
             except Exception:  # noqa: BLE001 - see above
                 pass
             finally:
@@ -492,8 +514,8 @@ class FileKeeper:
         looking = threading.Thread(target=rest, name="doji-copies", daemon=True)
         looking.start()
         if not meanwhile:
-            looking.join()
-        return FileJob(self, folder, [*named, *others], seen, looking)
+            looking.join(NO_ANSWER_SECONDS)
+        return FileJob(self, folder, [*named, *others], seen, looking, leave_out)
 
     # -- putting back -----------------------------------------------------------------------------
 

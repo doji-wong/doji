@@ -1,0 +1,286 @@
+import AppKit
+import SwiftUI
+
+/// Doji on the screen: what the mark, the pill and the card show, and what the user does with them. On Omarchy this is
+/// qml/DojiCompanion.qml; docs/DESIGN.md lists the states. It takes the keyboard only when the user asks for it.
+@MainActor final class Companion: ObservableObject {
+    @Published var fieldOpen = false
+    @Published var field = ""
+    @Published private(set) var focused = false      // the keyboard is Doji's
+    @Published private(set) var cardOpen = false
+    @Published private(set) var card = Card()
+    @Published private(set) var task = ""             // the running request, in a few words
+    @Published var progress = ""                      // what it is doing right now, shown only when it takes long
+    @Published private(set) var seconds = 0
+    @Published private(set) var undoing = false
+    @Published private(set) var copied = false
+    @Published private(set) var perks = 0
+    @Published private(set) var chosen = 0            // the button the keyboard is on
+    @Published var spot = Rules.Spot.center
+    @Published var hovered = false { didSet { if hovered != oldValue { wait() } } }
+
+    let service: Service
+    var words: Words { service.core.words }
+    weak var window: CompanionWindow?
+    var openControlPanel: (String) -> Void = { _ in }
+    private var later: Card?                          // what the card goes back to after a question
+    private var hiding: Timer?, expiring: Timer?, counting: Timer?
+
+    init(_ service: Service) {
+        self.service = service
+        service.companion = self
+    }
+
+    var running: Bool { service.running }
+    var paused: Bool { service.runState == "paused" }
+    var showing: Bool { service.runState == "showing" }
+    var yielding: Bool { service.runState == "waiting" }
+    var asking: Bool { cardOpen && card.waits }
+    var pillShown: Bool { fieldOpen || running }
+    var shown: Bool { pillShown || cardOpen }
+    var buttons: [Card.Button] { card.buttons(words) }
+    var mood: Mark.Mood {
+        if paused { return .paused }
+        if asking { return .asking }
+        if running && !yielding && !showing { return .working }
+        return cardOpen && card.kind == .failure ? .failed : .rest
+    }
+    var pill: String {
+        paused ? words.t("pill.paused") : showing ? words.t("pill.yourTurn") : yielding ? words.t("pill.waiting") : task.isEmpty ? words.t("pill.working") : task
+    }
+    var chips: [String] {
+        var list: [String] = []
+        if paused { list.append(service.pauseReason) }
+        else if running, !fieldOpen, !showing, seconds >= 8 {
+            let time = Rules.elapsed(seconds)
+            list.append(progress.isEmpty ? time : words.t("chip.step", progress, time))
+        }
+        if pillShown, !service.onlyApp.isEmpty { list.append(words.t("chip.only", service.onlyApp)) }
+        return list.filter { !$0.isEmpty }
+    }
+
+    // MARK: called by the service
+
+    func begin(_ name: String) {
+        task = Rules.taskName(name)
+        progress = ""
+        seconds = 0
+        later = nil
+        if card.kind != .question { cardOpen = false }
+        counting?.invalidate()
+        counting = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, self.running else { timer.invalidate(); return }
+                if !self.paused { self.seconds += 1 }
+            }
+        }
+    }
+
+    func stream(_ text: String) { show(Card(kind: .answer, text: text, partial: true)) }
+    func say(_ text: String) { show(Card(kind: .answer, text: text)) }
+    func note(_ text: String) { show(Card(kind: .note, text: text)) }
+    func fail(_ text: String) { show(Card(kind: .failure, text: text)) }
+
+    func askPlan(_ plan: [String: Any]) {
+        var card = Card(kind: .plan)
+        card.steps = plan.list("steps").map { .init(text: $0.text("text"), oneWay: ($0["undoable"] as? Bool) == false) }
+        card.text = words.tn("plan.title", card.steps.count)
+        card.planId = plan.text("id")
+        card.prompt = plan.text("prompt")
+        show(card)
+        expiring?.invalidate()
+        expiring = Timer.scheduledTimer(withTimeInterval: max(1, plan.number("expiresAt") - Date().timeIntervalSince1970), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.later?.kind == .plan { self.later = nil }
+                else if self.cardOpen, self.card.kind == .plan { self.note(self.words.t("plan.expired")) }
+            }
+        }
+    }
+
+    /// Something Doji may do only after a yes (guard.py), or nothing when that is settled.
+    func askFirst(_ question: [String: Any]?) {
+        let open = cardOpen && card.kind == .question
+        guard let question, !question.text("id").isEmpty else {
+            if open, card.questionId != Companion.folders { endQuestion() }
+            return
+        }
+        if open, card.questionId == question.text("id") { return }
+        if cardOpen, !open { later = card }
+        card = Card()
+        var new = Card(kind: .question, text: question.text("text"))
+        new.questionId = question.text("id")
+        new.detail = question.text("detail")
+        if !question.text("yes").isEmpty { new.yes = question.text("yes") }
+        show(new)
+    }
+
+    // MARK: the folders macOS guards
+
+    private static let folders = "folders"
+
+    /// When Doji starts, until the user has answered once.
+    func welcome() {
+        guard !service.core.mayLook, !UserDefaults.standard.bool(forKey: "askedForFolders") else { return }
+        askForFolders()
+    }
+    func askForFolders() {
+        var new = Card(kind: .question, text: words.t("mac.folders"))
+        new.questionId = Companion.folders
+        new.detail = words.t("mac.foldersWhy")
+        new.yes = words.t("mac.allow")
+        show(new)
+    }
+
+    private func endQuestion() {
+        if !fieldOpen { setFocus(false) }
+        if let later { card = later }
+        cardOpen = later != nil
+        later = nil
+        wait()
+    }
+
+    func show(_ new: Card) {
+        var new = new
+        new.text = new.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cardOpen, card.kind == .question {
+            if !new.text.isEmpty { later = new }
+            return
+        }
+        guard !new.text.isEmpty else { cardOpen = false; return }
+        undoing = false
+        copied = false
+        let settled = new.kind == .answer && !new.partial
+        card = new
+        chosen = buttons.firstIndex { $0.main } ?? 0
+        cardOpen = true
+        if settled { perks += 1 }
+        wait()
+    }
+
+    /// Cards that need nothing from the user go away by themselves, but never under the user's hand.
+    private func wait() {
+        hiding?.invalidate()
+        guard cardOpen, !asking, card.kind != .failure, !running, !focused, !hovered, !undoing else { return }
+        hiding = Timer.scheduledTimer(withTimeInterval: Rules.cardSeconds(card.text), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cardOpen = false }
+        }
+    }
+    func changed() { wait() }   // the run ended or began
+
+    // MARK: opening and closing
+
+    /// The hotkey, or a click on the mark. Goes to what needs an answer first, else to the field.
+    func summon() {
+        if focused { leave(done: true); return }
+        if asking || paused || showing { fieldOpen = false; setFocus(true) } else { openField() }
+    }
+
+    func openField() {
+        if !shown { perks += 1 }
+        fieldOpen = true
+        setFocus(true)
+    }
+
+    private func setFocus(_ on: Bool) {
+        focused = on
+        service.holds = on
+        window?.takeKeyboard(on)
+        wait()
+    }
+
+    /// Give the keyboard back. `done` also puts away the card, unless it waits for an answer, and the typed words.
+    func leave(done: Bool) {
+        fieldOpen = false
+        if done { field = "" }
+        if done, !asking { cardOpen = false }
+        setFocus(false)
+    }
+
+    func back() {
+        let toQuestion = asking && fieldOpen
+        if asking, !fieldOpen { decide(false) }
+        leave(done: true)
+        if toQuestion { setFocus(true) }
+    }
+
+    func submit() {
+        let prompt = field.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return }
+        leave(done: service.offline.isEmpty)   // the words stay for the next try while Doji isn't running
+        service.submit(prompt)
+    }
+
+    // MARK: the buttons
+
+    func press(_ button: Card.Button) {
+        switch button.act {
+        case .yes: decide(true)
+        case .no: decide(false)
+        case .undo: undo(card.undoId)
+        case .copy:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(card.text, forType: .string)
+            copied = true
+        case .move(let prompt): leave(done: true); service.submit(prompt)
+        }
+    }
+
+    private func decide(_ yes: Bool) {
+        let was = card
+        if was.kind == .question {
+            endQuestion()
+            if was.questionId == Companion.folders {
+                UserDefaults.standard.set(true, forKey: "askedForFolders")
+                if yes { Task { note(words.t(await service.core.askForFolders() ? "mac.foldersOpen" : "mac.foldersClosed")) } }
+                return
+            }
+            service.answer(was.questionId, yes)
+            return
+        }
+        expiring?.invalidate()
+        cardOpen = false
+        setFocus(false)
+        if was.planId.isEmpty { return }
+        if yes { service.runPlan(was.planId, name: was.prompt.isEmpty ? task : was.prompt) } else { service.cancelPlan(was.planId) }
+    }
+
+    func undo(_ group: String) {
+        if undoing { return }
+        undoing = true
+        Task {
+            let (ok, said) = await service.undo(group)
+            undoing = false
+            ok ? note(said) : fail(said)
+        }
+    }
+
+    func stop() { setFocus(false); service.cancel() }
+    /// Resume when it is paused, Next while Doji shows something.
+    func goOn() { setFocus(false); paused ? service.resume() : service.next() }
+
+    /// A key while Doji has the keyboard. False: it goes on to the field.
+    func key(_ event: NSEvent) -> Bool {
+        let command = event.modifierFlags.contains(.command)
+        switch (event.keyCode, event.charactersIgnoringModifiers ?? "") {
+        case (53, _): back()                                                   // Esc
+        case (_, ",") where command: leave(done: true); openControlPanel("settings")
+        case (_, ".") where command: stop()
+        case (_, "z") where command && fieldOpen && field.isEmpty: undo("")
+        case (36, _), (76, _):                                                 // Return
+            if fieldOpen { submit() }
+            else if asking { if buttons.indices.contains(chosen) { press(buttons[chosen]) } }
+            else if paused || showing { goOn() }
+        case (48, _) where !fieldOpen && asking, (124, _) where !fieldOpen && asking, (123, _) where !fieldOpen && asking:   // Tab, right, left
+            let by = event.keyCode == 123 || event.modifierFlags.contains(.shift) ? buttons.count - 1 : 1
+            chosen = (chosen + by) % max(1, buttons.count)
+        default: return false
+        }
+        return true
+    }
+
+    func dropped(at center: Double, width: Double) {
+        let new = Rules.spot(dropped: center, width: width)
+        if new != spot { spot = new; service.save(["companionPosition": new.rawValue]) }
+    }
+}

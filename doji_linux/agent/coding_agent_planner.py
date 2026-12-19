@@ -68,6 +68,8 @@ def _why_it_failed(agent: str, message: str) -> str:
     name, low = AGENT_NAMES.get(agent, agent), message.lower()
     if any(marker in low for marker in _SIGN_IN_MARKERS) or agent_signed_in(agent) is False:
         return f"{name} isn't signed in. Run this in a terminal: {AGENT_SIGN_IN[agent]}"
+    if "deactivated_workspace" in low:
+        return f"{name} is signed in to a ChatGPT workspace that was closed. Sign in with another account. Run this in a terminal: {AGENT_SIGN_IN[agent]}"
     return f"{name} couldn't finish this: {message}"
 
 

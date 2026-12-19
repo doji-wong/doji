@@ -228,5 +228,19 @@
   "connection.address": "Address",
   "connection.open": "Open in the browser",
   "connection.mcp": "Let another agent use Doji's tools",
-  "error.notDone": "That didn't work. Try again."
+  "error.notDone": "That didn't work. Try again.",
+
+  "mac.quit": "Quit Doji",
+  "mac.folders": "May Doji look in Desktop, Documents and Downloads?",
+  "mac.foldersWhy": "Doji copies files before a job, so you can undo what an agent did to them. The copies stay on this Mac for a week. macOS asks you about each folder.",
+  "mac.allow": "Allow",
+  "mac.allowFolders": "Allow folders…",
+  "mac.foldersOpen": "Doji can now undo changes in those folders too.",
+  "mac.foldersClosed": "Not every folder is open to Doji. You can change that in System Settings, Privacy & Security, Files & Folders.",
+  "mac.pauseAutomations": "Pause automations",
+  "mac.resumeAutomations": "Resume automations",
+  "mac.cut": "Cut",
+  "mac.paste": "Paste",
+  "mac.selectAll": "Select all",
+  "mac.window": "Window"
 }

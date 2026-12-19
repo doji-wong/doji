@@ -74,6 +74,7 @@ class WordsTests(unittest.TestCase):
         # The panel in a browser uses the same phrases, and so does the list of settings.
         texts = [p.read_text(encoding="utf-8") for p in (QML / "panel.js", QML / "settings.json", REPO / "doji_linux/web/panel.js")]
         texts += sources().values()
+        texts += [p.read_text(encoding="utf-8") for p in (REPO / "mac/Sources").glob("*.swift")]   # and Doji's Mac app
         quoted = [set(re.findall(r'"([a-z]+\.[a-zA-Z]+)"', text)) for text in texts]
         self.assertEqual(known - set().union(*quoted), set(), "phrases nobody uses")
         for text in texts:

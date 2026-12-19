@@ -52,6 +52,10 @@ request through a fast path or a coding-agent CLI; QML draws the UI.
   `look_behind` in `companion.py` says if the glass must be light or dark.
   - Shared with the web panel, so a change shows in both: `i18n/en.json` (words), `settings.json` (every setting and how it is
     shown) and `panel.js` (logic).
+- `mac/`: Doji's Mac app in Swift, the counterpart of `qml/`: `Service.swift` starts the daemon and talks to it, `Companion.swift`
+  and `CompanionView.swift` are the dog, the pill and the card, `Windows.swift` their windows, `Rules.swift` what can be tested
+  without a screen. `mac/build.sh` builds it, `mac/test.sh` checks it (both on a Mac, with Apple's command line tools only), and
+  `Doji --draw <folder>` makes a picture of every state. It shares `qml/i18n/en.json`.
 - `tests_linux/`: the tests. `__init__.py` takes away the names of the running Wayland and Hyprland sessions, so no test can
   reach the real desktop, and gives them settings of their own. `script/bench_speed.py` measures Doji's own speed offline (`docs/BENCHMARKS.md` is its output).
 - `assets/`: the logo and the sounds. `script/make_sounds.py` makes the sounds; don't add ones from elsewhere.
