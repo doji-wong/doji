@@ -236,6 +236,8 @@ final class WindowList: @unchecked Sendable {
 final class Camera: @unchecked Sendable {
     private let lock = NSLock()
     private var stuck = false
+    private var cachedArea: (content: SCShareableContent, at: Date)?
+    private static let areaCacheTTL: TimeInterval = 5.0
 
     func take(_ a: [String: Any]) throws -> [String: Any] {
         let box = a.box, scale = a.number("scale"), id = a.id("window"), path = a.text("path")
@@ -304,22 +306,55 @@ final class Camera: @unchecked Sendable {
         return try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: how(wide, high))
     }
 
-    private func area(_ box: CGRect, _ scale: Double, _ wide: Int, _ high: Int) async throws -> CGImage {
-        let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let doji = all.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        guard let canvas = CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw No("There is no room for a picture.") }
-        var any = false
-        for screen in all.displays {
-            let part = screen.frame.intersection(box)
-            guard !part.isNull, part.width >= 1, part.height >= 1 else { continue }
-            let this = how(max(1, Int((part.width * scale).rounded())), max(1, Int((part.height * scale).rounded())))
-            this.sourceRect = part.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
-            let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: screen, excludingApplications: doji, exceptingWindows: []), configuration: this)
-            canvas.draw(image, in: CGRect(x: (part.minX - box.minX) * scale, y: Double(high) - (part.maxY - box.minY) * scale, width: part.width * scale, height: part.height * scale))
-            any = true
+    private func areaContent(fresh: Bool) async throws -> SCShareableContent {
+        if !fresh, let entry = lock.withLock({ cachedArea }), Date().timeIntervalSince(entry.at) < Self.areaCacheTTL {
+            return entry.content
         }
-        guard any, let image = canvas.makeImage() else { throw No("That place isn't on any screen.") }
-        return image
+        let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        lock.withLock { cachedArea = (all, Date()) }
+        return all
+    }
+
+    private func area(_ box: CGRect, _ scale: Double, _ wide: Int, _ high: Int, fresh: Bool = false) async throws -> CGImage {
+        let all = try await areaContent(fresh: fresh)
+        let doji = all.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+        let parts: [(SCDisplay, CGRect)] = all.displays.compactMap { screen in
+            let part = screen.frame.intersection(box)
+            return (!part.isNull && part.width >= 1 && part.height >= 1) ? (screen, part) : nil
+        }
+        guard !parts.isEmpty else { throw No("That place isn't on any screen.") }
+        do {
+            // Single-display fast path: skip allocating a second CGContext and CPU-blitting the whole frame.
+            if parts.count == 1 {
+                let (screen, part) = parts[0]
+                if abs(part.minX - box.minX) < 0.5, abs(part.minY - box.minY) < 0.5, abs(part.width - box.width) < 0.5, abs(part.height - box.height) < 0.5 {
+                    let this = how(wide, high)
+                    this.sourceRect = part.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+                    return try await SCScreenshotManager.captureImage(
+                        contentFilter: SCContentFilter(display: screen, excludingApplications: doji, exceptingWindows: []),
+                        configuration: this
+                    )
+                }
+            }
+            guard let canvas = CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw No("There is no room for a picture.") }
+            for (screen, part) in parts {
+                let this = how(max(1, Int((part.width * scale).rounded())), max(1, Int((part.height * scale).rounded())))
+                this.sourceRect = part.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+                let image = try await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(display: screen, excludingApplications: doji, exceptingWindows: []),
+                    configuration: this
+                )
+                canvas.draw(image, in: CGRect(x: (part.minX - box.minX) * scale, y: Double(high) - (part.maxY - box.minY) * scale, width: part.width * scale, height: part.height * scale))
+            }
+            guard let image = canvas.makeImage() else { throw No("That place isn't on any screen.") }
+            return image
+        } catch {
+            if !fresh {
+                lock.withLock { cachedArea = nil }
+                return try await area(box, scale, wide, high, fresh: true)
+            }
+            throw error
+        }
     }
 }

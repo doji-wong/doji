@@ -49,12 +49,15 @@ class _Device:
     def __init__(self, line: AppLine) -> None:
         self._line = line
         self._looked: tuple[bool, float] = (False, float("-inf"))
+        self.native_motion: bool = False
 
     def available(self) -> bool:
         now = time.monotonic()
         if now - self._looked[1] > 1.0:
             try:
-                self._looked = (bool(self._line.ask("allowed").get("control")), now)
+                said = self._line.ask("allowed")
+                self._looked = (bool(said.get("control")), now)
+                self.native_motion = bool(said.get("nativeMotion"))
             except AppError:
                 self._looked = (False, now)
         return self._looked[0]
@@ -152,6 +155,83 @@ class MacHands(LinuxInputBackend):
 
     def _warp_pointer(self, x: float, y: float, env: dict[str, str]) -> tuple[bool, str]:
         return super()._warp_pointer(x, y, env) if self._has_virtual_pointer() else (False, self._why_not())
+
+    def glide_to(
+        self,
+        x: float,
+        y: float,
+        env: dict[str, str] | None = None,
+        *,
+        duration_ms: int | None = None,
+        smooth: bool | None = None,
+        on_step: Callable[[float, float], None] | None = None,
+    ) -> tuple[bool, str]:
+        use_smooth = self.is_end_user_mode() if smooth is None else bool(smooth)
+        pointer = self._pointer
+        if on_step is None and use_smooth and self._has_virtual_pointer() and getattr(pointer, "native_motion", False):
+            if not self._may_go_on():
+                return False, STOPPED_HALFWAY
+            dur = duration_ms if duration_ms is not None else 150
+            try:
+                self._line.ask("glide", timeout=max(5.0, dur / 1000.0 + 3.0), x=float(x), y=float(y), durationMs=int(dur))
+                self.moves += 1
+                self._at = (float(x), float(y))
+                return True, ""
+            except AppError as exc:
+                return False, str(exc)
+        return super().glide_to(x, y, env=env, duration_ms=duration_ms, smooth=smooth, on_step=on_step)
+
+    def drag_pointer(
+        self,
+        from_x: float,
+        from_y: float,
+        to_x: float,
+        to_y: float,
+        *,
+        mouse_button: str = "left",
+        duration_ms: int = 340,
+        hold_before_ms: int = 60,
+        hold_after_ms: int = 40,
+        on_step: Callable[[float, float], None] | None = None,
+    ) -> tuple[bool, str, str]:
+        pointer = self._pointer
+        if on_step is None and self._has_virtual_pointer() and getattr(pointer, "native_motion", False):
+            if not self._may_go_on():
+                return False, "pointer_drag_stopped", STOPPED_HALFWAY
+            dur = max(80, min(3000, int(duration_ms)))
+            try:
+                self._line.ask(
+                    "drag",
+                    timeout=max(6.0, (dur + hold_before_ms + hold_after_ms) / 1000.0 + 4.0),
+                    fromX=float(from_x),
+                    fromY=float(from_y),
+                    toX=float(to_x),
+                    toY=float(to_y),
+                    button=mouse_button,
+                    durationMs=dur,
+                    holdBeforeMs=int(hold_before_ms),
+                    holdAfterMs=int(hold_after_ms),
+                )
+                self.moves += 1
+                self._at = (float(to_x), float(to_y))
+            except AppError as exc:
+                return False, "mac_drag_failed", str(exc)
+            return (
+                True,
+                "mac_drag",
+                f"Dragged {mouse_button} button from ({int(round(from_x))}, {int(round(from_y))}) to ({int(round(to_x))}, {int(round(to_y))}).",
+            )
+        return super().drag_pointer(
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            mouse_button=mouse_button,
+            duration_ms=duration_ms,
+            hold_before_ms=hold_before_ms,
+            hold_after_ms=hold_after_ms,
+            on_step=on_step,
+        )
 
     def _run_ydotool(self, args: list[str], env: dict[str, str], timeout: float = 3.0) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess(args, 1, "", self._why_not() or "The Mac didn't take it.")
