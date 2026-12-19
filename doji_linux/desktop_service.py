@@ -39,6 +39,24 @@ KNOWN_SITES: dict[str, str] = {
     "reddit": "https://reddit.com",
     "x": "https://x.com",
     "twitter": "https://x.com",
+    "medium": "https://medium.com",
+    "linkedin": "https://linkedin.com",
+    "facebook": "https://facebook.com",
+    "instagram": "https://instagram.com",
+    "netflix": "https://netflix.com",
+    "twitch": "https://twitch.tv",
+    "wikipedia": "https://en.wikipedia.org",
+    "amazon": "https://amazon.com",
+    "substack": "https://substack.com",
+    "perplexity": "https://perplexity.ai",
+    "hackernews": "https://news.ycombinator.com",
+    "hacker news": "https://news.ycombinator.com",
+    "google docs": "https://docs.google.com",
+    "google sheets": "https://sheets.google.com",
+    "google slides": "https://slides.google.com",
+    "google drive": "https://drive.google.com",
+    "google calendar": "https://calendar.google.com",
+    "google maps": "https://maps.google.com",
 }
 
 
@@ -214,16 +232,36 @@ class DesktopService:
         resolve_ms = (time.perf_counter() - t_res0) * 1000.0
 
         state_token = f"st-{uuid.uuid4().hex[:12]}"
+        alone = self.hyprland.capture_handle(resolved)
+
+        # Capture the accessibility tree and screenshot concurrently; both are read-only and independent.
+        shot_box: dict[str, Any] = {}
+
+        def _capture_shot() -> None:
+            t_shot0 = time.perf_counter()
+            try:
+                shot_box["screenshot"] = self.screenshots.capture_window(
+                    resolved, state_token=state_token, image_mode=image_mode, alone=alone
+                )
+            except BaseException as exc:  # noqa: BLE001
+                shot_box["error"] = exc
+            finally:
+                shot_box["ms"] = (time.perf_counter() - t_shot0) * 1000.0
+
+        shot_thread = threading.Thread(target=_capture_shot, name="doji-shot", daemon=True)
+        shot_thread.start()
 
         t_ax0 = time.perf_counter()
-        tree, focused_element, ax_notes = self.atspi.capture_window_tree(resolved, max_nodes=max_nodes)
-        capture_ms = (time.perf_counter() - t_ax0) * 1000.0
+        try:
+            tree, focused_element, ax_notes = self.atspi.capture_window_tree(resolved, max_nodes=max_nodes)
+            capture_ms = (time.perf_counter() - t_ax0) * 1000.0
+        finally:
+            shot_thread.join()
 
-        t_shot0 = time.perf_counter()
-        screenshot = self.screenshots.capture_window(
-            resolved, state_token=state_token, image_mode=image_mode, alone=self.hyprland.capture_handle(resolved)
-        )
-        screenshot_ms = (time.perf_counter() - t_shot0) * 1000.0
+        if "error" in shot_box:
+            raise shot_box["error"]
+        screenshot = shot_box["screenshot"]
+        screenshot_ms = float(shot_box.get("ms") or 0.0)
         self._remember_screenshot_scale(resolved["windowID"], screenshot)
 
         active_after = self.hyprland.active_window()
@@ -301,6 +339,24 @@ class DesktopService:
             return float(pos.get("x") or 0.0), float(pos.get("y") or 0.0)
         frame = resolved["frameAppKit"]
         return frame["x"] + frame["width"] * 0.5, frame["y"] + frame["height"] * 0.5
+
+    def _scroll_anchor(self, resolved: dict[str, Any]) -> tuple[float, float]:
+        """Keep the cursor where it is when it already sits inside the window's content area; else use center."""
+        frame = resolved["frameAppKit"]
+        try:
+            pos = self.hyprland.cursor_position()
+            px, py = float(pos.get("x", -1.0)), float(pos.get("y", -1.0))
+        except Exception:
+            return self._window_center(resolved)
+        margin_x = min(24.0, frame["width"] * 0.15)
+        margin_top = min(64.0, frame["height"] * 0.25)
+        margin_bot = min(24.0, frame["height"] * 0.15)
+        if (
+            frame["x"] + margin_x <= px <= frame["x"] + frame["width"] - margin_x
+            and frame["y"] + margin_top <= py <= frame["y"] + frame["height"] - margin_bot
+        ):
+            return px, py
+        return self._window_center(resolved)
 
     def window_at(self, x: float, y: float) -> dict[str, Any] | None:
         """The visible window under a point: the focused one first, then floating ones, then tiled."""
@@ -755,7 +811,7 @@ class DesktopService:
             else:
                 assert resolved is not None
                 self.hyprland.focus_window(resolved["windowID"])
-                cx, cy = self._window_center(resolved)
+                cx, cy = self._scroll_anchor(resolved)
             self.cursor.scroll(cursor_dto["id"], cx, cy, direction=direction)
             ok, primitive, detail = self.input.scroll_at(cx, cy, direction=direction, pages=pages)
             if not ok and direction.lower() in ("up", "down"):

@@ -531,7 +531,10 @@ class DojiRuntime:
                         self._send_json(runtime.settings_payload())
                         return
                     if path == "/v1/voice/listen":
-                        self._send_json(runtime.listen(str(body.get("action") or "")))
+                        action = str(body.get("action") or "")
+                        if action in ("press", "handsFree"):
+                            runtime.agent.warm()
+                        self._send_json(runtime.listen(action))
                         return
                     if path == "/v1/voice/test":
                         s = runtime.settings_store.get()

@@ -285,6 +285,119 @@ class TestWarmAgyWorker(unittest.TestCase):
         self.assertEqual(res["summary"], "oneshot fallback ok")
         mock_oneshot.assert_called_once()
 
+    def test_prewarm_agy_hits_warm_worker_on_first_turn(self) -> None:
+        settings = DojiSettings(codingAgent="agy", screenEngine="agent", warmWorker=True, persistSession=True)
+        with patch("doji_linux.agent.coding_agent_planner.has_default_network_route", return_value=True), \
+             patch("doji_linux.agent.coding_agent_planner.shutil.which", return_value=str(self.fake_agy)), \
+             patch.object(self.planner, "build_context_prompt", return_value=("User request: hi\n", None)):
+            self.assertTrue(self.planner.warm(settings))
+            r1 = self.planner.run("who invented Linux?", settings)
+            r2 = self.planner.run("what is 2 + 2?", settings)
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r1["timings"].get("warmWorker"), 1.0)
+        self.assertEqual(r2["timings"].get("warmWorker"), 1.0)
+        self.assertEqual(r1["summary"].split()[0], r2["summary"].split()[0])
+        self.assertIn("turn=1 has_sys=True", r1["summary"])
+        self.assertIn("turn=2 has_sys=False", r2["summary"])
+        self.assertEqual(self.planner._session_ids.get("agy"), "c-warm")
+
+    def test_get_window_state_captures_tree_and_screenshot_concurrently(self) -> None:
+        import threading
+
+        desktop = DesktopService(cursor_hub=CursorHub())
+        barrier = threading.Barrier(2, timeout=2.0)
+        win = {
+            "windowID": "w1",
+            "title": "Browser",
+            "bundleID": "Safari",
+            "class": "Safari",
+            "frameAppKit": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+            "isFocused": True,
+            "isOnScreen": True,
+        }
+
+        def fake_tree(_win, max_nodes=650):
+            barrier.wait()
+            return {"nodeCount": 0, "truncated": False, "renderedText": "", "nodes": []}, {}, []
+
+        def fake_shot(_win, state_token="", image_mode="path", alone=None):
+            barrier.wait()
+            return {"status": "captured", "image": {"imagePath": "/tmp/fake.jpg"}}
+
+        with patch.object(desktop.hyprland, "active_window", return_value=win), \
+             patch.object(desktop.hyprland, "resolve_window", return_value=win), \
+             patch.object(desktop.hyprland, "capture_handle", return_value=None), \
+             patch.object(desktop.atspi, "capture_window_tree", side_effect=fake_tree), \
+             patch.object(desktop.screenshots, "capture_window", side_effect=fake_shot):
+            state = desktop.get_window_state("w1")
+        self.assertEqual(state["screenshot"]["status"], "captured")
+
+    def test_wants_screen_keeps_article_reading_on_screen_but_writing_on_agent(self) -> None:
+        from doji_linux.agent.classifier import wants_screen
+
+        self.assertTrue(wants_screen("scroll this article and highlight the quote", "task"))
+        self.assertTrue(wants_screen("highlight the key line on this article", "quick"))
+        self.assertFalse(wants_screen("write an article about startups", "task"))
+
+    def test_instant_fast_path_browser_qualifiers_and_shortcuts(self) -> None:
+        cmd1 = parse_single_command("open youtube for me using edge")
+        self.assertIsNotNone(cmd1)
+        assert cmd1 is not None
+        self.assertEqual((cmd1.intent, cmd1.target, cmd1.browser, cmd1.new_tab), ("open_url", "youtube", "edge", True))
+
+        cmd2 = parse_single_command("open medium using edge")
+        self.assertIsNotNone(cmd2)
+        assert cmd2 is not None
+        self.assertEqual((cmd2.intent, cmd2.target, cmd2.browser), ("open_url", "medium", "edge"))
+
+        cmd3 = parse_single_command("search startups on github in safari")
+        self.assertIsNotNone(cmd3)
+        assert cmd3 is not None
+        self.assertEqual((cmd3.intent, cmd3.site, cmd3.text, cmd3.browser), ("search_site", "github", "startups", "safari"))
+
+        cmd4 = parse_single_command("open our medium in this tab using chrome")
+        self.assertIsNotNone(cmd4)
+        assert cmd4 is not None
+        self.assertEqual((cmd4.intent, cmd4.target, cmd4.browser, cmd4.new_tab), ("open_url", "medium", "chrome", False))
+
+        # Unknown "open foo using bar" must not fall through to open_app("foo using bar").
+        self.assertIsNone(parse_single_command("open foo using bar"))
+
+        for phrase, key in (("copy", "ctrl+c"), ("paste it", "ctrl+v"), ("select all", "ctrl+a"), ("save file", "ctrl+s")):
+            c = parse_single_command(phrase)
+            self.assertIsNotNone(c, phrase)
+            assert c is not None
+            self.assertEqual((c.intent, c.key), ("press_key", key))
+
+    def test_scroll_anchor_stays_in_place_when_pointer_already_in_window(self) -> None:
+        desktop = DesktopService(cursor_hub=CursorHub())
+        win = {"frameAppKit": {"x": 100.0, "y": 50.0, "width": 800.0, "height": 600.0}}
+        with patch.object(desktop.hyprland, "cursor_position", return_value={"x": 320.0, "y": 240.0}):
+            self.assertEqual(desktop._scroll_anchor(win), (320.0, 240.0))
+        with patch.object(desktop.hyprland, "cursor_position", return_value={"x": 10.0, "y": 10.0}):
+            self.assertEqual(desktop._scroll_anchor(win), (500.0, 350.0))
+
+    def test_mac_hands_uses_single_ipc_native_glide_and_drag(self) -> None:
+        from doji_linux.mac.hands import MacHands
+        from .fake_mac_app import FakeMacApp
+
+        app = FakeMacApp()
+        self.addCleanup(app.close)
+        app.allowed = {"control": True, "pictures": True, "nativeMotion": True}
+        hands = MacHands(app.line)
+        ok, err = hands.glide_to(420.0, 280.0, duration_ms=140, smooth=True)
+        self.assertTrue(ok, err)
+        self.assertEqual(len(app.did("glide")), 1)
+        self.assertEqual(app.did("move"), [])
+        self.assertEqual(app.did("glide")[0]["x"], 420.0)
+
+        ok_d, prim, _ = hands.drag_pointer(100.0, 200.0, 300.0, 220.0, duration_ms=250)
+        self.assertTrue(ok_d)
+        self.assertEqual(prim, "mac_drag")
+        self.assertEqual(len(app.did("drag")), 1)
+        self.assertEqual((app.did("drag")[0]["fromX"], app.did("drag")[0]["toX"]), (100.0, 300.0))
+
 
 class TestSkillMemoryAndOffline(unittest.TestCase):
     def test_learns_from_curl_and_generalizes_template(self) -> None:

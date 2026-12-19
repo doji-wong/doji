@@ -421,12 +421,79 @@ class CodingAgentPlanner:
             return self._last_worker if recent else ("", "")
 
     def warm(self, settings: DojiSettings) -> bool:
-        """Get the fast engine ready while the user is still typing, and see how full the plans are."""
+        """Get the fast engine (or warm agy worker) ready while the user is still typing, and see how full the plans are."""
         if self.reads_plans and settings.planChoice != "mine" and settings.backend == "coding_agent":
             threading.Thread(target=self.refresh_plan_limits, args=(settings,), name="doji-plans", daemon=True).start()
-        if self.fast is None or settings.screenEngine != "fast" or settings.backend != "coding_agent":
+        if settings.backend != "coding_agent":
             return False
-        return self.fast.warm(self.fast_instructions(settings), settings.fastModel)
+        if self.fast is not None and settings.screenEngine == "fast":
+            return self.fast.warm(self.fast_instructions(settings), settings.fastModel)
+        if settings.warmWorker and self._uses_agy(settings):
+            return self._prewarm_agy(settings)
+        return False
+
+    @staticmethod
+    def _uses_agy(settings: DojiSettings) -> bool:
+        """True when agy is selected for quick, screen, or coding work."""
+        return "agy" in (
+            (settings.codingAgent or "").strip().lower(),
+            (settings.quickAgent or "").strip().lower(),
+            (settings.screenAgent or "").strip().lower(),
+        )
+
+    def _agy_warm_spec(
+        self,
+        binary: str,
+        settings: DojiSettings,
+        profile: TierProfile,
+        cid: str = "doji",
+    ) -> tuple[tuple[str, ...], list[str], str, dict[str, str]]:
+        workdir = settings.workspaceDir if Path(settings.workspaceDir).is_dir() else str(Path.home())
+        base_url = self._base_url_provider() or ""
+        env = agent_environment(bool(self._desktop.privacy.app()))
+        env["DOJI_BASE_URL"] = base_url
+        env["DOJI_CURSOR_ID"] = cid
+        cmd = [
+            binary,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--mode",
+            "auto",
+            "--disable-slash-commands",
+        ]
+        if settings.safetyMode != "confirm_destructive":
+            cmd.append("--dangerously-skip-permissions")
+        if profile.model:
+            cmd.extend(["--model", profile.model])
+        if profile.agy_effort:
+            cmd.extend(["--effort", profile.agy_effort])
+        key = (binary, workdir, settings.safetyMode, settings.interactionMode, profile.model, profile.agy_effort, base_url, self._desktop.privacy.app())
+        return key, cmd, workdir, env
+
+    def _prewarm_agy(self, settings: DojiSettings) -> bool:
+        """Boot the persistent stream-json agy worker in the background while the user is typing."""
+        binary = shutil.which("agy")
+        if not binary:
+            return False
+        on_screen = settings.screenEngine == "agent" and (settings.screenAgent or settings.codingAgent) == "agy"
+        profile = tier_profile("quick", settings, on_screen=on_screen)
+        if profile.agent != "agy":
+            profile = tier_profile("task", settings)
+        if profile.agent != "agy":
+            return False
+        key, cmd, workdir, env = self._agy_warm_spec(binary, settings, profile)
+        try:
+            worker, _ = self._acquire_warm_agy(key=key, cmd=cmd, workdir=workdir, env=env)
+        except OSError:
+            return False
+        if worker is None:
+            return False
+        with self._lock:
+            worker.last_used_at = time.time()
+            worker.in_use = False
+        return True
 
     @property
     def _gate(self) -> RunGate | None:
@@ -1216,8 +1283,19 @@ class CodingAgentPlanner:
             self._desktop, cid, record=record, status=lambda label: self._desktop.cursor.status(cid, f"{label}…"),
             sleep=self._gate.sleep if self._gate is not None else time.sleep,
         )
+        instructions = self.fast_instructions(settings)
+        # Overlap cold codex app-server startup with the initial desktop screenshot capture.
+        prewarm: threading.Thread | None = None
+        if not self.fast.status().get("running"):
+            prewarm = threading.Thread(target=self.fast.warm, args=(instructions, settings.fastModel), name="doji-fast-boot", daemon=True)
+            prewarm.start()
+
         t_look = time.perf_counter()
         seen = hands.look()
+        if prewarm is not None:
+            prewarm.join()
+            if not self.fast.available():
+                raise EngineUnavailable(self.fast.last_error or "Codex didn't start.")
         parts, pictures = [seen.text], [seen.view.path] if seen.view else []
         if told := self._desktop.privacy.told():
             parts.insert(0, told)
@@ -1253,7 +1331,7 @@ class CodingAgentPlanner:
             result = self.fast.run(
                 "\n\n".join(parts),
                 None if plan_only else hands,
-                instructions=self.fast_instructions(settings),
+                instructions=instructions,
                 model=settings.fastModel,
                 pictures=pictures,
                 fast_lane=settings.fastReplies,
@@ -1475,7 +1553,7 @@ class CodingAgentPlanner:
         profile = profile or tier_profile(classify_tier(prompt), settings)
         full_prompt, _ = self.build_context_prompt(prompt, selected_window, settings, include_http_hint=True, tier=profile.tier)
 
-        # Use a warm persistent stream-json worker for one-off answer/quick turns to skip CLI+MCP cold start.
+        # Use a warm persistent stream-json worker for one-off answer/quick turns to skip CLI cold start.
         if settings.warmWorker and not profile.resume and not self._read_only():
             try:
                 warm_result = self._run_agy_warm(
@@ -1540,35 +1618,12 @@ class CodingAgentPlanner:
         on_delta: Callable[[str], None] | None,
         profile: TierProfile,
     ) -> str | None:
-        """Run one quick/answer turn on a warm persistent `agy --input-format stream-json` worker.
+        """Run one turn on a warm persistent `agy --input-format stream-json` worker.
 
         Returns None when the warm worker is busy (caller should run one-shot).
         Raises _WarmWorkerBroken if the worker crashed mid-turn so caller can retry one-shot.
         """
-        workdir = settings.workspaceDir if Path(settings.workspaceDir).is_dir() else str(Path.home())
-        base_url = self._base_url_provider() or ""
-        env = agent_environment(bool(self._desktop.privacy.app()))
-        env["DOJI_BASE_URL"] = base_url
-        env["DOJI_CURSOR_ID"] = cid
-
-        cmd = [
-            binary,
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--mode",
-            "auto",
-            "--disable-slash-commands",
-        ]
-        if settings.safetyMode != "confirm_destructive":
-            cmd.append("--dangerously-skip-permissions")
-        if profile.model:
-            cmd.extend(["--model", profile.model])
-        if profile.agy_effort:
-            cmd.extend(["--effort", profile.agy_effort])
-
-        key = (binary, workdir, settings.safetyMode, settings.interactionMode, profile.model, profile.agy_effort, base_url, self._desktop.privacy.app())
+        key, cmd, workdir, env = self._agy_warm_spec(binary, settings, profile, cid=cid)
         worker, is_warm_hit = self._acquire_warm_agy(key=key, cmd=cmd, workdir=workdir, env=env)
         if worker is None:
             return None
@@ -1641,6 +1696,10 @@ class CodingAgentPlanner:
                 if event.get("event") == "result" and isinstance(event.get("result"), dict):
                     got_result = True
                     res_obj = event["result"]
+                    if settings.persistSession:
+                        if sid := extract_session_id(event):
+                            with self._lock:
+                                self._session_ids["agy"] = sid
                     resp_text = res_obj.get("response")
                     if isinstance(resp_text, str) and resp_text.strip():
                         final_result = resp_text.strip()

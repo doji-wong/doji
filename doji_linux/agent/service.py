@@ -166,9 +166,9 @@ class AgentRouteService:
         }
 
     def warm(self) -> dict[str, Any]:
-        """The user opened Doji: get the fast engine ready in the background while they type."""
+        """The user opened Doji: get the fast engine (or warm worker) ready in the background while they type."""
         settings = self._settings.get()
-        if self._coding.fast is not None or self._coding.reads_plans:
+        if self._coding.fast is not None or self._coding.reads_plans or settings.warmWorker:
             threading.Thread(target=self._coding.warm, args=(settings,), name="doji-warm", daemon=True).start()
         return {"contractVersion": CONTRACT_VERSION, "ok": True, "summary": "Getting ready."}
 

@@ -492,7 +492,7 @@ _FILE_WORDS_RE = re.compile(r"\b(?:pdfs?|spreadsheets?|zip|usb|trash|home folder
 _REMEMBER_RE = re.compile(r"^(?:remember|don t forget|from now on|forget that)\b")
 # Words that point at what the user is looking at.
 _POINTS_AT_SCREEN_RE = re.compile(
-    r"\b(?:on (?:my |the |this )?screen|(?:this|the current|on the|on this) (?:web ?page|page|tab|window|app|site|form|field|box|button|menu|list|"
+    r"\b(?:on (?:my |the |this )?screen|(?:this|the current|on the|on this) (?:web ?page|page|article|post|tab|window|app|site|form|field|box|button|menu|list|"
     r"table|picture|video|song|email|chat))\b"
 )
 _ON_SCREEN_RE = re.compile(
