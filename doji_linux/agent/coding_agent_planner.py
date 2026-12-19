@@ -1065,7 +1065,9 @@ class CodingAgentPlanner:
             self._files_done(files, task)
             if agent_ran or not use_fast:
                 try:
-                    self.usage_ledger.record(agent_id, usage)
+                    # Claude's plan share comes from `/usage` before and after in _finish_plan_probe,
+                    # never mixed with streamed rate_limit_event values (different rounding).
+                    self.usage_ledger.record(agent_id, usage, include_plan=not (plan_probe and agent_id == "claude"))
                 except OSError as exc:
                     warnings.append(f"Could not save token usage: {exc}")
                 self._finish_plan_probe(plan_probe, usage, profile.model)
@@ -1291,10 +1293,10 @@ class CodingAgentPlanner:
         if agent_id not in ("claude", "codex", "agy"):
             return None
         probe: dict[str, Any] = {"agent": agent_id, "binary": binary, "since": time.time(), "before": {}}
-        if agent_id == "agy":
-            # `agy usage` takes ~2 s; take the before-reading alongside the run's own startup.
+        if agent_id in ("agy", "claude"):
+            # Both take ~2 s; take the before-reading alongside the run's own startup, from the same source as after.
             def snap() -> None:
-                probe["before"] = plan_limits.agy_snapshot(binary)
+                probe["before"] = plan_limits.agy_snapshot(binary) if agent_id == "agy" else plan_limits.claude_reading(binary)
 
             probe["thread"] = threading.Thread(target=snap, name="doji-plan-before", daemon=True)
             probe["thread"].start()
@@ -1318,7 +1320,14 @@ class CodingAgentPlanner:
                 elif probe["agent"] == "claude":
                     if not usage.limits:   # no plan, or it never got to the model
                         return
-                    usage.feed_plan_reading(plan_limits.claude_reading(probe["binary"]))
+                    probe["thread"].join(timeout=20)
+                    # Measure from `/usage` before and after only: streamed rate_limit_event truncates while `/usage`
+                    # rounds, so mixing them adds a phantom +1% whenever usage sits in the upper half of a percent.
+                    plan = UsageAccumulator("claude")
+                    plan.feed_plan_reading(probe["before"])
+                    plan.feed_plan_reading(plan_limits.claude_reading(probe["binary"]))
+                    self.usage_ledger.record_plan("claude", plan)
+                    return
                 else:
                     plan_limits.feed_codex(usage, probe["since"])
                 self.usage_ledger.record_plan(usage.agent, usage)

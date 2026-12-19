@@ -10,7 +10,13 @@ from pathlib import Path
 import json
 import os
 
+from unittest.mock import patch
+
 from doji_linux import plan_limits
+from doji_linux.agent.coding_agent_planner import CodingAgentPlanner
+from doji_linux.config import DojiSettings
+from doji_linux.cursor_hub import CursorHub
+from doji_linux.desktop_service import DesktopService
 from doji_linux.usage_ledger import UsageAccumulator, UsageLedger
 
 FIVE_H_RESET = 1_800_000_000
@@ -165,6 +171,53 @@ class ClaudePlanTests(unittest.TestCase):
 
     def test_an_unused_window_has_no_reset_time(self) -> None:
         self.assertEqual(plan_limits.parse_claude_usage("Current session: 0% used"), {"five_hour": {"utilization": 0.0, "resetsAt": 0}})
+
+    def test_claude_probe_does_not_mix_stream_and_usage_rounding(self) -> None:
+        """rate_limit_event can report 0.08/0.17 at the exact moment `/usage` reports 9%/18%; mixing them invents +1% per run."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = UsageLedger(Path(tmp) / "usage.json")
+            planner = CodingAgentPlanner(DesktopService(cursor_hub=CursorHub()), base_url_provider=lambda: "", usage_ledger=ledger)
+            settings = DojiSettings(codingAgent="claude", quickAgent="claude", screenEngine="agent", screenAgent="claude")
+            readings = iter([
+                {"five_hour": {"utilization": 0.09, "resetsAt": FIVE_H_RESET}, "seven_day": {"utilization": 0.18, "resetsAt": WEEK_RESET}},
+                {"five_hour": {"utilization": 0.09, "resetsAt": FIVE_H_RESET}, "seven_day": {"utilization": 0.18, "resetsAt": WEEK_RESET}},
+                {"five_hour": {"utilization": 0.09, "resetsAt": FIVE_H_RESET}, "seven_day": {"utilization": 0.18, "resetsAt": WEEK_RESET}},
+                {"five_hour": {"utilization": 0.10, "resetsAt": FIVE_H_RESET}, "seven_day": {"utilization": 0.19, "resetsAt": WEEK_RESET}},
+            ])
+            threads: list = []
+            real_thread = __import__("threading").Thread
+
+            def track_thread(*args, **kwargs):
+                t = real_thread(*args, **kwargs)
+                threads.append(t)
+                return t
+
+            def fake_run(*_args, **_kwargs):
+                planner._local.usage.feed(rate_event(0.08, 0.17))
+                return "Done."
+
+            with patch.object(plan_limits, "claude_reading", side_effect=lambda *_a, **_k: next(readings)), \
+                 patch.object(planner, "_run_agent", side_effect=fake_run), \
+                 patch("doji_linux.agent.coding_agent_planner.shutil.which", return_value="/usr/bin/claude"), \
+                 patch("doji_linux.agent.coding_agent_planner.threading.Thread", side_effect=track_thread):
+                # Run 1: real usage didn't move (9%/18% before & after), even though rate_limit_event reported 0.08/0.17.
+                planner.run("what is 2 + 2?", settings=settings)
+                for t in list(threads):
+                    t.join(timeout=5)
+                w = ledger.summary()["limits"]["claude"]["windows"]
+                self.assertAlmostEqual(w["five_hour"]["utilization"], 0.09)
+                self.assertAlmostEqual(w["seven_day"]["utilization"], 0.18)
+                self.assertAlmostEqual(w["five_hour"]["dojiUtilization"], 0.0)
+                self.assertAlmostEqual(w["seven_day"]["dojiUtilization"], 0.0)
+
+                # Run 2: real usage moved +1% on both windows -> counts +1% accurately.
+                threads.clear()
+                planner.run("what is 3 + 3?", settings=settings)
+                for t in list(threads):
+                    t.join(timeout=5)
+                w = ledger.summary()["limits"]["claude"]["windows"]
+                self.assertAlmostEqual(w["five_hour"]["dojiUtilization"], 0.01)
+                self.assertAlmostEqual(w["seven_day"]["dojiUtilization"], 0.01)
 
 
 class AntigravityPlanTests(unittest.TestCase):

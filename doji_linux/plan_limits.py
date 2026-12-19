@@ -1,8 +1,8 @@
 """Plan-limit readings (5-hour and weekly windows) of the coding agents.
 
 What a run used is the difference between a reading before it and one after it:
-- Claude streams a reading when a run starts (`rate_limit_event`); `claude -p /usage` gives the one
-  after it, without asking the model anything.
+- Claude: `claude -p /usage` before and after the run, without asking the model anything (the
+  streamed `rate_limit_event` rounds differently from `/usage`, so mixing them invents +1% per run).
 - The fast engine asks Codex before and after (FastEngine.read_plan).
 - Codex: read the run's own session log (~/.codex/sessions/**/rollout-*-<thread>.jsonl),
   whose `token_count` events carry `rate_limits.primary` (5-hour) and `.secondary` (weekly).

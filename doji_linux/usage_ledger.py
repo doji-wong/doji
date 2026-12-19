@@ -239,7 +239,7 @@ class UsageLedger:
         tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
-    def record(self, agent: str, acc: UsageAccumulator, day: str | None = None) -> None:
+    def record(self, agent: str, acc: UsageAccumulator, day: str | None = None, *, include_plan: bool = True) -> None:
         # Runs with no reported usage still count, so the panel shows the agent was used.
         totals = acc.totals()
         day = day or time.strftime("%Y-%m-%d")
@@ -250,7 +250,8 @@ class UsageLedger:
                 bucket[f] = _int(bucket.get(f)) + totals.get(f, 0)
             bucket["runs"] = _int(bucket.get("runs")) + 1
             bucket["costUSD"] = round(float(bucket.get("costUSD") or 0.0) + acc.costUSD, 6)
-            self._apply_plan(data, agent, acc)
+            if include_plan:
+                self._apply_plan(data, agent, acc)
             self._save(data)
 
     def record_plan(self, agent: str, acc: UsageAccumulator) -> None:
