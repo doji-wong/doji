@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .branding import CONTRACT_VERSION
+from .branding import CONTRACT_VERSION, OPEN_COMMAND
 from .cursor_hub import CursorHub
 from .linux.atspi import AtspiBackend
 from .linux.hyprland import HyprlandBackend, monitor_box
@@ -1239,11 +1239,11 @@ class DesktopService:
         return None
 
     def open_file(self, path: str) -> dict[str, Any]:
-        """Open an existing local file or folder with its default app (xdg-open)."""
+        """Open an existing local file or folder with its default app."""
         target = os.path.abspath(os.path.expanduser(str(path or "").strip()))
         if not os.path.exists(target):
             return {"contractVersion": CONTRACT_VERSION, "ok": False, "recipe": "open_file", "summary": f"No such file: {target}", "path": target}
-        self.hyprland.launch_command(f"xdg-open {shlex.quote(target)}")
+        self.hyprland.launch_command(f"{OPEN_COMMAND} {shlex.quote(target)}")
         return {"contractVersion": CONTRACT_VERSION, "ok": True, "recipe": "open_file", "summary": f"Opened {os.path.basename(target) or target}.", "path": target}
 
     def open_url(
@@ -1255,14 +1255,14 @@ class DesktopService:
     ) -> dict[str, Any]:
         dest = self.normalize_web_destination(url)
         if self.privacy.only() and not self.privacy.names(browser or "browser"):
-            self.hyprland.launch_command(f"xdg-open {shlex.quote(dest)}")
+            self.hyprland.launch_command(f"{OPEN_COMMAND} {shlex.quote(dest)}")
             return {
                 "contractVersion": CONTRACT_VERSION, "ok": True, "recipe": "open_url", "windowID": None, "url": dest, "newTab": True,
                 "summary": f"Opened {dest} in the browser. You can't see it: private mode only shows {self.privacy.name()}.",
             }
         if self.hyprland.session_locked():
             # Typing the address would end up in the lock screen.
-            self.hyprland.launch_command(f"xdg-open {shlex.quote(dest)}")
+            self.hyprland.launch_command(f"{OPEN_COMMAND} {shlex.quote(dest)}")
             return {
                 "contractVersion": CONTRACT_VERSION, "ok": True, "recipe": "open_url", "windowID": None, "url": dest, "newTab": True,
                 "summary": f"Opened {dest} behind the lock screen.",
@@ -1310,12 +1310,12 @@ class DesktopService:
                 "newTab": bool(new_tab),
             }
         # Fallback: xdg-open directly
-        self.hyprland.launch_command(f"xdg-open {shlex.quote(dest)}")
+        self.hyprland.launch_command(f"{OPEN_COMMAND} {shlex.quote(dest)}")
         return {
             "contractVersion": CONTRACT_VERSION,
             "ok": True,
             "recipe": "open_url",
-            "summary": f"Opened {dest} via xdg-open.",
+            "summary": f"Opened {dest}.",
             "windowID": None,
             "url": dest,
             "newTab": bool(new_tab),

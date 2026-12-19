@@ -9,12 +9,12 @@ import signal
 import sys
 import time
 
-from .branding import APP_NAME, DEFAULT_PORT
+from .branding import APP_NAME, DEFAULT_PORT, IS_MAC
 from .setup_check import check_pillow, from_terminal, report
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Doji Arch Linux / Omarchy desktop & coding-agent bridge daemon")
+    parser = argparse.ArgumentParser(description="Doji's daemon: it runs requests and serves the control panel")
     parser.add_argument("--host", default=os.environ.get("DOJI_HOST", "127.0.0.1"))
     # A fixed port keeps the control panel at the same address (http://127.0.0.1:4747/control).
     # DOJI_PORT=0 picks a random free port; a taken port falls back to a free one.
@@ -22,6 +22,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="say what Doji needs on this computer, and how to fix what is missing")
     parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="with --check: how long Doji may take to start")
     args = parser.parse_args(argv)
+    if IS_MAC:
+        from .mac import shell_path
+
+        shell_path.add()
     if args.check:
         return from_terminal(args.wait)
     if missing := check_pillow():

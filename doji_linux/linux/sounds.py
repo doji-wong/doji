@@ -27,6 +27,8 @@ class SoundPlayer:
         # pw-play comes with Omarchy and starts soonest.
         if shutil.which("pw-play"):
             return ["pw-play"]
+        if shutil.which("afplay"):  # macOS
+            return ["afplay"]
         if shutil.which("ffplay"):
             return ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]
         if shutil.which("mpv"):

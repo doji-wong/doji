@@ -11,7 +11,7 @@ import re
 import threading
 from pathlib import Path
 
-from ..branding import BUNDLED_PROMPTS_DIR, user_memory_path, user_prompts_dir
+from ..branding import BUNDLED_PROMPTS_DIR, IS_MAC, user_memory_path, user_prompts_dir
 
 TIERS = ("answer", "quick", "task")
 
@@ -30,6 +30,19 @@ Act directly and concisely. Use Doji's desktop tools for anything on screen. Nev
 irreversible commands unless the user names the exact target. Finish with a 1-3 sentence plain summary;
 it is shown on a small card.
 """
+
+# The prompts are written for Omarchy. On a Mac these parts of Doji's own files say something else.
+ON_A_MAC = {
+    "user's own Arch Linux\nmachine (Omarchy, Hyprland, Wayland).": (
+        "user's own Mac\n(macOS, zsh). For now Doji can't see or use windows, the mouse or the keyboard there: use files, the shell,\n"
+        "`open_app` and `open_url`, and say so when a request needs the screen."
+    ),
+    "It runs Omarchy: Arch Linux with Hyprland.": "It is a Mac.",
+    "repositioning a Hyprland window.)": "repositioning a window.)",
+    "`music_control`, `omarchy_action`.": "`music_control`.",
+    "`omarchy_action` (`spotlight`, `menu`, `apps`, `clipboard`, `theme`, `system`,\n   `lock`, `screenshot`), ": "",
+    "local Arch Linux (Omarchy / Hyprland) desktop": "local desktop",
+}
 
 _MODE_MARKER = re.compile(r"^<!--\s*mode:([a-z_]+)\s*-->\s*$", re.MULTILINE)
 _INTERACTION_MARKER = re.compile(r"^<!--\s*interaction:([a-z_]+)\s*-->\s*$", re.MULTILINE)
@@ -83,8 +96,11 @@ class PromptLibrary:
         src = self.source_of(name)
         text = self._read_cached(src) if src else None
         if text is None:
-            return FALLBACK_AGENT if name == "AGENT.md" else ""
-        return text.strip() + "\n"
+            text = FALLBACK_AGENT if name == "AGENT.md" else ""
+        if IS_MAC:
+            for words, instead in ON_A_MAC.items():
+                text = text.replace(words, instead)
+        return text.strip() + "\n" if text else ""
 
     @staticmethod
     def _select_marked_section(raw: str, marker_re: re.Pattern[str], selected: str, fallback: str) -> str:

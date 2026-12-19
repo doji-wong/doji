@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from .branding import CONTRACT_VERSION, runtime_manifest_path, script_command
+from .branding import CONTRACT_VERSION, IS_MAC, runtime_manifest_path, script_command
 from .config import ADD_AGENT, AGENT_NAMES, AGENT_SIGN_IN, DojiSettings, agent_signed_in, detect_coding_agents
 from .linux.permissions import check_atspi, check_hyprland
 
@@ -30,7 +30,8 @@ HOTKEYS = {
     "stop": ("Stop Doji", "doji/script/stop.sh"),
     "talk": ("Talk to Doji", "talk.sh press"),
 }
-ADD_PILLOW = "omarchy pkg add python-pillow"
+ADD_PILLOW = "python3 -m pip install pillow" if IS_MAC else "omarchy pkg add python-pillow"
+ADD_CODEX = "brew install --cask codex" if IS_MAC else "omarchy install ai cli codex"
 _MODIFIERS = ((64, "Super"), (4, "Ctrl"), (8, "Alt"), (1, "Shift"))
 
 
@@ -94,6 +95,14 @@ def check_desktop(input_backend: Any, noticed: set[str]) -> list[Check]:
     ]
 
 
+def check_mac() -> list[Check]:
+    """What works on macOS so far (docs/ideas/macos.md)."""
+    return [
+        Check("files", "Files", True, "Doji can work with your files and put them back."),
+        Check("windows", "Windows", False, "Doji can't see or use windows on the Mac yet.", needed=False),
+    ]
+
+
 def _either(ok: bool, yes: str, no: str) -> tuple[bool, str]:
     return ok, yes if ok else no
 
@@ -124,7 +133,7 @@ def check_agents(settings: DojiSettings) -> list[Check]:
         fast = here and agent_signed_in("codex") is True
         checks.append(Check("engine", "Fast engine", fast,
                             "Work on the screen goes through Codex, on your ChatGPT plan." if fast else f"Without Codex, {name} does the work on the screen, which is slower.",
-                            AGENT_SIGN_IN["codex"] if here else "omarchy install ai cli codex && codex login", needed=False))
+                            AGENT_SIGN_IN["codex"] if here else f"{ADD_CODEX} && codex login", needed=False))
     return checks
 
 
@@ -190,6 +199,10 @@ def check_running(root: Path, daemon_started: float, shell_started: float | None
     if newest(root / "doji_linux", ".py") > daemon_started:
         return _old_daemon()
     return Check("running", "Omarchy's shell", True, "Doji is on the screen.")
+
+
+def check_running_mac(root: Path, daemon_started: float) -> Check:
+    return _old_daemon() if newest(root / "doji_linux", ".py") > daemon_started else Check("running", "Doji", True, "Doji is running.")
 
 
 def _old_daemon() -> Check:

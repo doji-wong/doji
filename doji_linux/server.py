@@ -22,7 +22,7 @@ from .agent.automations import AutomationStore
 from .agent.fast_engine import FastEngine
 from .file_undo import FileKeeper
 from .agent.service import AgentRouteService
-from .branding import CONTRACT_VERSION, REPO_ROOT, runtime_manifest_path, script_command
+from .branding import CONTRACT_VERSION, IS_MAC, REPO_ROOT, runtime_manifest_path, script_command
 from .config import SettingsStore
 from .companion import CompanionSpot, look_behind
 from .cursor_hub import CursorHub
@@ -50,6 +50,15 @@ def from_this_computer(host: str | None, origin: str | None) -> bool:
     if host and not own(host):
         return False
     return not origin or (origin.lower().startswith("http://") and own(origin[7:]) and origin[7:].lower() == (host or "").strip().lower())
+
+
+def _windows() -> Any:
+    """What sees and moves windows on this computer; None is Hyprland."""
+    if not IS_MAC:
+        return None
+    from .mac.windows import MacWindows
+
+    return MacWindows()
 
 
 class AlreadyRunning(RuntimeError):
@@ -94,6 +103,7 @@ class DojiRuntime:
             )
         )
         self.desktop = desktop_service or DesktopService(
+            hyprland=_windows(),
             cursor_hub=self.cursor_hub,
             interaction_mode_provider=lambda: self.settings_store.get().interactionMode,
         )
@@ -154,7 +164,7 @@ class DojiRuntime:
         if action in starts:
             # Nobody should be recorded without seeing it.
             seen = self.cursor_hub.shell_loaded is not None
-            ok, words = starts[action]() if seen else (False, "Doji can't show that it is listening. Run omarchy-restart-shell.")
+            ok, words = starts[action]() if seen else (False, "Doji can't show that it is listening." + ("" if IS_MAC else " Run omarchy-restart-shell."))
             if not ok:
                 self.cursor_hub.emit("voice", state="failed", text=words)
         elif action in ends:
@@ -186,6 +196,9 @@ class DojiRuntime:
     def setup(self) -> dict[str, Any]:
         """What Doji needs, whether it is there, and what fixes it when it isn't."""
         settings = self.settings_store.get()
+        if IS_MAC:
+            found = setup_check.report([*setup_check.check_mac(), *setup_check.check_agents(settings), setup_check.check_running_mac(REPO_ROOT, self.loaded)])
+            return {**found, "mcp": script_command("register_mcp.sh")}
         binds = setup_check.hyprland_binds()
         found = setup_check.report([
             *setup_check.check_desktop(self.desktop.input, self.takeover.sees() if self.takeover else set()),

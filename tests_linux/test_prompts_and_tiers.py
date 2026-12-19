@@ -13,7 +13,7 @@ from unittest.mock import patch
 from doji_linux.agent.classifier import classify_tier, is_follow_up_reply, needs_visual_context
 from doji_linux.agent.coding_agent_planner import CodingAgentPlanner, _duration, codex_sandbox_args, tier_profile
 from doji_linux.agent.prompt_library import USER_MEMORY_HEADER, PromptLibrary
-from doji_linux.config import DojiSettings
+from doji_linux.config import ADD_AGENT, DojiSettings
 from doji_linux.cursor_hub import CursorHub
 from doji_linux.desktop_service import DesktopService
 from doji_linux.usage_ledger import UsageLedger
@@ -283,7 +283,7 @@ class TestPlannerTiers(unittest.TestCase):
                 return self.planner.run("organize my Downloads folder by file type", settings)["summary"]
 
         self.assertEqual(
-            ask(None), "Doji needs an agent for this, and there is none on this computer. Run this in a terminal: omarchy install ai cli claude"
+            ask(None), f"Doji needs an agent for this, and there is none on this computer. Run this in a terminal: {ADD_AGENT}"
         )
         self.assertEqual(ask("/usr/bin/claude", False), "Claude isn't signed in. Run this in a terminal: claude auth login")
         self.assertEqual(ask("/usr/bin/claude"), "Claude couldn't finish this: the file is locked.")

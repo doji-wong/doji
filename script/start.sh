@@ -1,11 +1,14 @@
 #!/bin/sh
 # Starts Doji, or starts it again: run it after changing the Python code. Stops what Doji is doing.
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
+[ "$(uname)" = Darwin ] && TMPDIR=${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}
 run="${TMPDIR:-/tmp}/doji"
 log="$run/doji-daemon.log"
 manifest="$run/runtime-manifest.json"
 # Only Doji itself: "doji_linux.mcp_server" belongs to agents that are open.
-doji='[p]ython3 -m doji_linux( |$)'
+doji='[p]ython[0-9.]* -m doji_linux( |$)'
+# On a Mac, Doji brings its own Python: the one that comes with the system is too old.
+python=${DOJI_PYTHON:-python3}
 running() { pgrep -f "$doji" >/dev/null 2>&1; }
 
 mkdir -p "$run"
@@ -16,7 +19,11 @@ while running && [ "$left" -gt 0 ]; do sleep 0.05; left=$((left - 1)); done
 rm -f "$manifest"
 
 cd "$root" || exit 1
-setsid -f python3 -m doji_linux </dev/null >"$log" 2>&1
+if command -v setsid >/dev/null; then
+  setsid -f "$python" -m doji_linux </dev/null >"$log" 2>&1
+else
+  nohup "$python" -m doji_linux </dev/null >"$log" 2>&1 &
+fi
 
 # It writes down its address once it listens. That takes about a second.
 left=200

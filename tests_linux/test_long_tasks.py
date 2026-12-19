@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -34,8 +35,9 @@ class _MinimalDesktop(DesktopService):
 
 def _write_fake_cli(directory: Path, name: str, body: str) -> str:
     script = directory / name
-    script.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
+    script.write_text(f"#!{sys.executable}\nimport sys\nif sys.argv[1:] == ['once']:\n    sys.exit()\n{body}\n", encoding="utf-8")
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    subprocess.run([script, "once"], check=True)  # macOS takes seconds to check a program the first time it starts
     return str(script)
 
 

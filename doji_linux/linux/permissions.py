@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..branding import IS_MAC
 from ..config import ADD_AGENT, detect_coding_agents
 
 
@@ -87,12 +88,32 @@ def check_atspi() -> tuple[bool, str]:
         return False, f"AT-SPI2 probe failed: {exc}"
 
 
+def _on_a_mac(base_url: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Files and the shell work; the screen comes with Doji's Mac app (docs/ideas/macos.md)."""
+    agents = detect_coding_agents()
+    here = [a["id"] for a in agents if a["available"]]
+    permissions = {
+        "accessibility": {"granted": False, "promptable": False}, "screenRecording": {"granted": False, "promptable": False},
+        "checkedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "checkMs": 0.0, "platform": "macos",
+        "capabilities": {"codingAgents": agents},
+    }
+    return permissions, {
+        "ready": bool(here),
+        "summary": "Doji runs on this Mac. It can't see or use windows there yet.",
+        "agent": ["Use POST /v1/agent/run for work with files. Don't call the window, mouse and keyboard routes.",
+                  *([f"Web control is available at {base_url}/control."] if base_url else [])],
+        "user": [] if here else [f"For requests beyond the built-in commands, install an agent: {ADD_AGENT}"],
+    }
+
+
 def probe_permissions(base_url: str | None = None, input_backend: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return (permissions_dto, bootstrap_instructions_dto) matching Doji's contract.
 
     input_backend is the daemon's LinuxInputBackend: it knows whether the compositor's own virtual
     keyboard and pointer work. Without it only the wtype and ydotool fallbacks are checked.
     """
+    if IS_MAC:
+        return _on_a_mac(base_url)
     started = time.perf_counter()
 
     hypr_ok, hypr_note = check_hyprland()

@@ -87,7 +87,7 @@ class CheckTests(unittest.TestCase):
     def test_agents(self) -> None:
         with agents([]):
             agent = named(check_agents(DojiSettings()))["agent"]
-            self.assertEqual((agent.ok, agent.fix), (False, "omarchy install ai cli claude"))
+            self.assertEqual((agent.ok, agent.fix), (False, config.ADD_AGENT))
             self.assertTrue(named(check_agents(DojiSettings(backend="instant")))["agent"].ok)
             self.assertFalse(named(check_agents(DojiSettings(backend="api")))["agent"].ok)
             self.assertTrue(named(check_agents(DojiSettings(backend="api", apiModel="qwen")))["agent"].ok)
@@ -95,7 +95,7 @@ class CheckTests(unittest.TestCase):
             found = named(check_agents(DojiSettings(codingAgent="claude")))
             self.assertEqual((found["agent"].ok, found["agent"].fix), (False, "claude auth login"))
             self.assertEqual((found["engine"].ok, found["engine"].needed), (False, False))
-            self.assertIn("install ai cli codex", found["engine"].fix)
+            self.assertIn("codex && codex login", found["engine"].fix)
             self.assertNotIn("engine", named(check_agents(DojiSettings(codingAgent="claude", screenEngine="agent"))))
         with agents(["claude", "codex"], {"codex": False}):
             self.assertEqual(named(check_agents(DojiSettings(codingAgent="claude")))["engine"].fix, "codex login")
@@ -150,6 +150,9 @@ class SignInTests(unittest.TestCase):
         env = patch.dict(os.environ, {**clean, "HOME": tmp.name}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        keychain = patch.object(config, "_in_keychain", return_value=False)  # the Mac's own
+        keychain.start()
+        self.addCleanup(keychain.stop)
 
     def test_the_default_agent_is_one_that_is_signed_in(self) -> None:
         found = [{"id": a, "available": a != "opencode"} for a in config.SUPPORTED_CODING_AGENTS]
@@ -183,6 +186,7 @@ class SignInTests(unittest.TestCase):
             self.assertIs(config.agent_signed_in("codex"), True)
 
 
+@unittest.skipIf(setup_check.IS_MAC, "about Omarchy's shell; test_mac.py has the Mac's")
 class RouteTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()

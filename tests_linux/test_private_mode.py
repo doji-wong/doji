@@ -19,6 +19,7 @@ from doji_linux.agent.automations import AutomationStore
 from doji_linux.agent.heuristic_planner import parse_single_command
 from doji_linux.agent.screen_hands import ScreenHands
 from doji_linux.agent.skill_memory import SkillMemory
+from doji_linux.branding import OPEN_COMMAND
 from doji_linux.config import SettingsStore
 from doji_linux.desktop_service import DesktopService
 from doji_linux.linux.atspi import AtspiBackend
@@ -342,7 +343,7 @@ class ActingTests(Base):
     def test_a_page_opens_where_the_agent_cannot_see_it(self) -> None:
         with patch.object(self.desktop.hyprland, "launch_command") as launched:
             opened = self.desktop.open_url("github.com")
-        self.assertEqual(launched.call_args.args, ("xdg-open https://github.com",))
+        self.assertEqual(launched.call_args.args, (f"{OPEN_COMMAND} https://github.com",))
         self.assertIn("You can't see it", opened["summary"])
         self.assertEqual(self.keys.did, [])
 

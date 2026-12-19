@@ -24,6 +24,9 @@ request through a fast path or a coding-agent CLI; QML draws the UI.
   - `private_mode.py`: the agent sees and uses one app only. It limits what `hyprland.py`, `screenshot.py` and `atspi.py` give
     out, and `action_log.py` asks it before each step. Anything new that can reach a model (a title, text, a picture) has to go
     through those, or ask `privacy.only()`; `tests_linux/test_private_mode.py` tries every route.
+  - `mac/`: what only macOS does, so far opening apps and files, the trash and the terminal's PATH (the plan and what is missing:
+    `docs/ideas/macos.md`). `IS_MAC` in `branding.py` chooses; `clones.py` makes instant copies on both. What the prompts say
+    differently there is `ON_A_MAC` in `prompt_library.py`: change it with the sentence it replaces.
   - `linux/`: wrappers for hyprctl, grim, AT-SPI, TTS. `virtual_pointer.py` and
     `virtual_keyboard.py` are Doji's own mouse and keyboard (wtype/ydotool are fallbacks).
     `stt.py` records while the talk key is held, `stt_worker.py` turns it into words in its own process and venv.

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from doji_linux.action_log import ActionLog, instrument
+from doji_linux.branding import OPEN_COMMAND
 from doji_linux.desktop_service import DesktopService
 from doji_linux.guard import KEEP_WAITING, NO_ANSWER, SAID_NO, UNKNOWN_COMMAND, USER_DID_IT, Guard, yes_label
 from doji_linux.linux.terminals import Terminal
@@ -250,7 +251,7 @@ class LockedTests(Base):
         self.hypr.locked = True
         result = self.agent("x", lambda: self.desktop.open_url("example.com"))
         self.assertTrue(result["ok"])
-        self.assertEqual((self.input.did, self.hypr.launched), ([], ["xdg-open https://example.com"]))
+        self.assertEqual((self.input.did, self.hypr.launched), ([], [f"{OPEN_COMMAND} https://example.com"]))
 
 
 class PasswordTests(Base):

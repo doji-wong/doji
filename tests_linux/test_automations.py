@@ -25,6 +25,7 @@ from doji_linux.agent.automations import (
     render_prompt,
 )
 from doji_linux.agent.service import AgentRouteService
+from doji_linux.branding import OPEN_COMMAND
 from doji_linux.config import SettingsStore
 from doji_linux.desktop_service import DesktopService
 from doji_linux.server import DojiRuntime
@@ -487,7 +488,7 @@ class ServiceTests(unittest.TestCase):
         r = self.service.run({"prompt": f'open "{f}"', "localOnly": True, "unattended": True})
         self.assertTrue(r["ok"], r)
         self.assertEqual(len(launched), 1)
-        self.assertIn("xdg-open", launched[0])
+        self.assertIn(OPEN_COMMAND, launched[0])
 
     def test_crud(self) -> None:
         created = self.service.create_automation({"prompt": "open github.com", "trigger": {"type": "every", "minutes": 10}})

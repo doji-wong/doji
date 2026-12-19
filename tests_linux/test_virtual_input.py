@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,7 @@ def no_sleep(_seconds: float) -> None:
     """Tests don't wait for apps to catch up."""
 
 
+@unittest.skipIf(sys.platform == "darwin", "Wayland is only on Linux")
 class Base(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()

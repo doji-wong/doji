@@ -24,7 +24,8 @@ Mac gets its own small native app, written in Swift, for what only macOS can do.
 
 Everything is in the first public version, but it is built in stages and each one can be tried:
 
-1. **The core runs.** Starts on the Mac, passes the shared tests there, file jobs with Undo, plans, browser panel.
+1. **The core runs.** Starts on the Mac, passes the shared tests there, file jobs with Undo, plans, browser panel. *Works on an Intel
+   Mac with macOS 15 (December 2026), tried with a stand-in for the agent. Left: a job with a real agent.*
 2. **It is a Mac app.** The dog, the pill, the card, the hotkeys, the menu bar, and the two permissions asked for in plain words.
 3. **It sees and acts.** Windows, pictures, clicks, typing, Stop, the user's hands, the guard's questions, private mode.
 4. **The rest.** Voice, the pointing guide, games, automations at login, sounds.
@@ -32,11 +33,19 @@ Everything is in the first public version, but it is built in stages and each on
 
 A stage is done when it was tried on the real Mac, not when it compiles.
 
+## Found on the real Mac
+
+- **Folders can be closed.** macOS asks the user before a program may read Desktop, Documents, Downloads or the trash. If the user says
+  yes during a job, everything in them would look new, and Undo would have thrown it away. A folder Doji couldn't read now counts as
+  unknown.
+- **New programs start slowly once.** macOS checks each one the first time, about a second, one after the other.
+- **The system's Python is too old** (3.9), so Doji brings its own.
+
 ## To check
 
 - [ ] Permissions stay after an update: macOS ties them to the app's signature, so development builds need a fixed one too.
 - [ ] The user's own mouse and Doji's can be told apart in an event tap.
-- [ ] The agents' command-line programs are found: an app started from the Dock doesn't have the terminal's PATH.
+- [x] The agents' command-line programs are found (`mac/shell_path.py` asks the user's shell; to be tried from the Dock): an app started from the Dock doesn't have the terminal's PATH.
 - [ ] Screen Recording asks again from time to time on newer macOS versions. How often, and does a run survive it?
 
 ## Not doing

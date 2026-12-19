@@ -11,12 +11,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .branding import CONTRACT_VERSION, settings_path
+from .branding import CONTRACT_VERSION, IS_MAC, settings_path
 from .linux.stt import language_codes
 
 SUPPORTED_CODING_AGENTS = ("claude", "agy", "codex", "opencode")
 AGENT_NAMES = {"claude": "Claude", "agy": "Antigravity", "codex": "Codex", "opencode": "OpenCode"}
-ADD_AGENT = "omarchy install ai cli claude"
+ADD_AGENT = "curl -fsSL https://claude.ai/install.sh | bash" if IS_MAC else "omarchy install ai cli claude"
 AGENT_SIGN_IN = {"claude": "claude auth login", "agy": "agy", "codex": "codex login", "opencode": "opencode auth login"}
 SUPPORTED_BACKENDS = ("coding_agent", "api", "instant")
 SUPPORTED_SAFETY_MODES = ("auto_with_guardrails", "confirm_destructive", "unrestricted")
@@ -47,11 +47,22 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 
 
+def _in_keychain(name: str) -> bool:
+    """Is there an entry with this name? Looking for it doesn't read it, so macOS doesn't ask the user."""
+    try:
+        return subprocess.run(["/usr/bin/security", "find-generic-password", "-s", name], capture_output=True, timeout=3.0, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def sign_in_found(agent: str) -> bool:
     """True when the agent's sign-in or key is where its program keeps it."""
     if agent == "claude":
         kept = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / ".credentials.json"
-        return kept.exists() or any(os.environ.get(name) for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"))
+        if kept.exists() or any(os.environ.get(name) for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")):
+            return True
+        # On a Mac it is in the keychain; with a folder of its own, under another name.
+        return IS_MAC and not os.environ.get("CLAUDE_CONFIG_DIR") and _in_keychain("Claude Code-credentials")
     return agent == "codex" and ((codex_home() / "auth.json").exists() or bool(os.environ.get("OPENAI_API_KEY")))
 
 

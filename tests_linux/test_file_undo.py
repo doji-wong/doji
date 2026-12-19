@@ -195,6 +195,7 @@ class NothingNewerIsLostTests(InAHome):
         self.assertEqual(self.all()["Documents/notes.txt"], "newer")
         self.assertTrue(self.keeper.put_back(record["id"])["ok"])
 
+    @unittest.skipIf(file_undo.IS_MAC, "macOS has its own")
     def test_the_real_trash(self) -> None:
         with patch.dict(os.environ, {"XDG_DATA_HOME": str(self.top / "data")}):
             for _ in range(2):
@@ -212,8 +213,48 @@ class LimitsTests(InAHome):
             record = self.job(lambda: self.write("Documents/many/3/file.txt", "y"))
         self.assertIsNone(record)
 
+    def test_a_look_that_broke_off_never_makes_old_files_new(self) -> None:
+        real, calls = file_undo._entry, []
+
+        def breaks(path: str, *rest: Any) -> Any:
+            calls.append(path)
+            if len(calls) == 3:
+                raise RuntimeError("something nobody thought of")
+            return real(path, *rest)
+
+        for request in ("tidy up", f"tidy up {self.home}/Downloads"):
+            calls.clear()
+            before = self.all()
+            with patch.object(file_undo, "_entry", side_effect=breaks):
+                job = self.keeper.begin(request)
+            assert job is not None
+            if record := job.finish():
+                self.keeper.put_back(record["id"])
+            self.assertEqual(self.all(), before)
+            self.assertIsNone(record)
+
+    def test_a_folder_opened_to_doji_during_the_job_is_not_new(self) -> None:
+        """macOS asks the user, who may say yes while the job runs."""
+        real, closed = os.scandir, [str(self.home / "Documents")]
+
+        def scandir(path: Any) -> Any:
+            if str(path) in closed:
+                raise PermissionError(1, "Operation not permitted")
+            return real(path)
+
+        with patch.object(file_undo.os, "scandir", side_effect=scandir):
+            record = self.job(closed.clear)
+            self.assertIsNone(record)
+            # And the other way: closed afterwards, its files are not gone.
+            record = self.job(lambda: closed.append(str(self.home / "Documents")))
+        self.assertIsNone(record)
+
+    def test_an_app_s_own_library_is_left_alone(self) -> None:
+        self.write("Pictures/Photos Library.photoslibrary/originals/1.jpg", "x")
+        self.assertIsNone(self.job(lambda: self.write("Pictures/Photos Library.photoslibrary/originals/2.jpg", "y")))
+
     def test_what_had_no_copy_is_said(self) -> None:
-        with patch.object(file_undo.fcntl, "ioctl", side_effect=OSError), patch.object(file_undo, "PLAIN_FILE_BYTES", 4):
+        with patch.object(file_undo, "clone", return_value=False), patch.object(file_undo, "PLAIN_FILE_BYTES", 4):
             record = self.job(lambda: (self.write("Documents/notes.txt", "new"), (self.home / "Downloads/a.pdf").unlink()))
         assert record is not None
         self.assertEqual(record["description"], "Deleted a.pdf (1 can't be put back)")

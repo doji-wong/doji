@@ -2,12 +2,15 @@
 
 Agents work on files with their own tools, so the action log never sees it. Instead Doji copies before and compares after:
 - Before a job it looks through the user's folders, the ones the request names first, and makes instant copies of the files
-  (a copy that shares its data with the original, which btrfs and XFS can do). On other disks only small files are copied.
+  (a copy that shares its data with the original, see clones.py). On other disks only small files are copied.
 - Claude Code's own edits and commands also go past guard_hook.py, which copies what they name, wherever it is.
 - After the job Doji looks again. Copies of what stayed the same go away at once; the rest stays for a week.
 
 Putting back never destroys anything: what it replaces or takes away goes to the trash, and a file that changed again after
 the job stays as it is. Other programs' changes in the same folders during the job can't be told apart from the agent's.
+
+A folder Doji may not read (macOS asks the user about some) or didn't get to counts as unknown, never as empty: what is in it
+later was not made by the job.
 
 Everything is in ~/.local/share/doji/undo/<job>/, for the user's eyes only.
 """
@@ -15,7 +18,6 @@ Everything is in ~/.local/share/doji/undo/<job>/, for the user's eyes only.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -31,7 +33,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import quote
 
-from .branding import data_dir
+from .branding import IS_MAC, data_dir
+from .clones import clone
 
 KEEP_SECONDS = 7 * 86400
 KEEP_JOBS = 30
@@ -44,9 +47,12 @@ MAX_FILES = 40_000
 # Where a copy can't share its data, it costs time and space.
 PLAIN_FILE_BYTES, PLAIN_JOB_BYTES = 20 * 1024**2, 200 * 1024**2
 
-USER_FOLDERS = ("Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music", "Projects", ".config/hypr")
+USER_FOLDERS = ("Desktop", "Downloads", "Documents", "Pictures", "Movies" if IS_MAC else "Videos", "Music", "Projects", ".config/hypr")
 # Anyone can fill these again.
 REBUILT = {"node_modules", "__pycache__", "venv", "target", "dist", "build"}
+# What apps keep for themselves: one thing to the user, thousands of files inside.
+APP_OWNED = re.compile(r"\.(?:app|photoslibrary|musiclibrary|tvlibrary|fcpbundle|sparsebundle)$", re.IGNORECASE)
+IN_THE_CLOUD = 0x40000000   # SF_DATALESS: only the name is on this Mac, and reading would download the rest
 # Downloads that aren't finished, and what editors keep while a file is open.
 PASSING = re.compile(r"\.(?:crdownload|part|partial|tmp|swp|lock)$|^\.~lock|^~\$|~$", re.IGNORECASE)
 _PATH = re.compile(r"(?:^|[\s\"'(])((?:~|/)[^\s\"'(),;]*)")
@@ -84,23 +90,17 @@ class Copier:
         except OSError:
             return ""
         try:
+            if st.st_dev not in self._no_clones:
+                if clone(source, target):
+                    return name
+                self._no_clones.add(st.st_dev)
+            if st.st_size > min(PLAIN_FILE_BYTES, self._plain_left) or getattr(st, "st_flags", 0) & IN_THE_CLOUD:
+                return ""
+            self._plain_left -= st.st_size
             made = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                if st.st_dev not in self._no_clones:
-                    try:
-                        fcntl.ioctl(made, fcntl.FICLONE, source)
-                        return name
-                    except OSError:
-                        self._no_clones.add(st.st_dev)
-                if st.st_size > min(PLAIN_FILE_BYTES, self._plain_left):
-                    os.unlink(target)
-                    return ""
-                self._plain_left -= st.st_size
-                with open(source, "rb", closefd=False) as reader, open(made, "wb", closefd=False) as writer:
-                    shutil.copyfileobj(reader, writer)
-                return name
-            finally:
-                os.close(made)
+            with open(source, "rb", closefd=False) as reader, open(made, "wb") as writer:
+                shutil.copyfileobj(reader, writer)
+            return name
         except OSError:
             with contextlib.suppress(OSError):
                 os.unlink(target)
@@ -149,6 +149,10 @@ def _counts(path: str, home: str) -> bool:
     return not PASSING.search(name) and not (name.startswith(".") and folder == home)
 
 
+def _not_the_users(name: str, folder: str, home: str) -> bool:
+    return bool(APP_OWNED.search(name)) or (IS_MAC and name == "Library" and folder == home)
+
+
 def look(
     roots: Iterable[str], copier: Copier | None, *, seconds: float, seen: Seen | None = None, hidden: bool = False,
     leave_out: Iterable[str] = (), not_into: Iterable[int] = (), home: str = "", max_files: int = MAX_FILES,
@@ -176,14 +180,19 @@ def look(
             continue
         try:
             here = os.lstat(folder)
-            if time.monotonic() > until or len(seen.files) >= max_files or here.st_ino in not_into:
-                seen.skipped.setdefault(folder, here.st_ino)
-                continue
-            entries = list(os.scandir(folder))
         except OSError:
             continue
-        seen.skipped.pop(folder, None)
-        seen.folders[folder] = [here.st_ino, stat.S_IMODE(here.st_mode)]
+        seen.skipped.setdefault(folder, here.st_ino)
+        if time.monotonic() > until or len(seen.files) >= max_files or here.st_ino in not_into:
+            continue
+        try:
+            entries = list(os.scandir(folder))
+        except FileNotFoundError:
+            seen.skipped.pop(folder, None)
+            continue
+        except OSError:
+            continue   # Doji may not look into it
+        inside: dict[str, dict[str, Any]] = {}
         for entry in entries:
             try:
                 st = entry.stat(follow_symlinks=False)
@@ -192,14 +201,18 @@ def look(
             dotted = entry.name.startswith(".")
             if stat.S_ISDIR(st.st_mode):
                 # Another disk may be slow or asleep, so it is looked at only when the request names it.
-                if entry.name in REBUILT or (dotted and not hidden) or st.st_dev != disk:
+                if entry.name in REBUILT or (dotted and not hidden) or st.st_dev != disk or _not_the_users(entry.name, folder, home):
                     if entry.path not in seen.folders:
                         seen.skipped.setdefault(entry.path, st.st_ino)
                 else:
                     waiting.append((entry.path, disk))
             elif _counts(entry.path, home) and entry.path not in seen.files:
                 if (one := _entry(entry.path, st, copier)) is not None:
-                    seen.files[entry.path] = one
+                    inside[entry.path] = one
+        # Only now: should something go wrong halfway, the folder stays one that wasn't looked through.
+        seen.files.update(inside)
+        seen.folders[folder] = [here.st_ino, stat.S_IMODE(here.st_mode)]
+        seen.skipped.pop(folder, None)
     return seen
 
 
@@ -308,6 +321,11 @@ def describe(back: list[dict[str, Any]], lost: int = 0) -> str:
 
 def trash(path: str) -> None:
     """Move a file to the user's trash, where every file manager finds it."""
+    if IS_MAC:
+        from .mac.trash import trash as to_mac_trash
+
+        to_mac_trash(path)
+        return
     base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "Trash"
     (base / "files").mkdir(parents=True, exist_ok=True, mode=0o700)
     (base / "info").mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -366,17 +384,19 @@ class FileJob:
         hooked.add_earlier(earlier)
         before = hooked
         not_into = set(before.skipped.values())
+        # Where the look before didn't get to, nothing is known, so nothing there counts as new.
+        roots = [p for p in self._roots if p in before.folders or p in before.files]
         now = look(
-            self._roots, None, seconds=LOOK_AGAIN_SECONDS, not_into=not_into, leave_out=self._keeper.leave_out,
+            roots, None, seconds=LOOK_AGAIN_SECONDS, not_into=not_into, leave_out=self._keeper.leave_out,
             home=self._keeper.home, max_files=MAX_FILES * 2,
         )
         # What the hook saw may be hidden, or somewhere else.
         look([p for p in named if p not in now.files], None, seconds=LOOK_AGAIN_SECONDS, seen=now, hidden=True, not_into=not_into)
         unfinished = {p for p in now.skipped if p in before.folders}   # the time was up: nothing is known about these
         if unfinished:
-            for path in list(before.files):
-                if any(path.startswith(p + "/") for p in unfinished):
-                    del before.files[path]
+            for known in (before.files, before.folders):
+                for path in [p for p in known if any(p.startswith(u + "/") for u in unfinished)]:
+                    del known[path]  # type: ignore[attr-defined]
         back, lost = compare(before, now, lambda was, path: self._same(str(was["copy"]), path))
         if not back and not lost:
             return None
@@ -456,13 +476,13 @@ class FileKeeper:
         copier, seen = Copier(folder), Seen()
         try:
             look(named, copier, seconds=LOOK_NAMED_SECONDS, seen=seen, leave_out=self.leave_out)
-        except OSError:
-            pass   # the disk is full: what was seen so far still counts
+        except Exception:  # noqa: BLE001 - what was seen so far still counts, and the job goes on
+            pass
 
         def rest() -> None:
             try:
                 look(others, copier, seconds=LOOK_SECONDS, seen=seen, leave_out=self.leave_out, home=self.home)
-            except OSError:
+            except Exception:  # noqa: BLE001 - see above
                 pass
             finally:
                 with contextlib.suppress(OSError):
@@ -533,7 +553,8 @@ class FileKeeper:
                 return "not there anymore"
             if "now" in one and look_at(source) != one["now"]:
                 return "changed since"
-            if os.path.lexists(target):
+            # On most Macs "a.txt" and "A.txt" are one file, so giving the old name back finds itself there.
+            if os.path.lexists(target) and not (source.lower() == target.lower() and os.path.samefile(source, target)):
                 return "something else is there now"
             os.makedirs(os.path.dirname(target), exist_ok=True)
             os.rename(source, target)
@@ -561,11 +582,10 @@ class FileKeeper:
 
     @staticmethod
     def _copy_back(copy: Path, target: str) -> None:
-        with open(copy, "rb") as reader, open(target, "xb") as writer:
-            try:
-                fcntl.ioctl(writer.fileno(), fcntl.FICLONE, reader.fileno())
-            except OSError:
-                shutil.copyfileobj(reader, writer)
+        with open(copy, "rb") as reader:
+            if not clone(reader.fileno(), target):
+                with open(target, "xb") as writer:
+                    shutil.copyfileobj(reader, writer)
 
     # -- what is kept -------------------------------------------------------------------------------
 

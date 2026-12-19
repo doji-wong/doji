@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 APP_NAME = "Doji"
 TEMP_DIRECTORY_NAME = "doji"
 DEFAULT_PORT = 4747
 CONTRACT_VERSION = "2026-12-19"
+
+IS_MAC = sys.platform == "darwin"
+# Opens a file, a folder or an address with the app the user chose for it.
+OPEN_COMMAND = "open" if IS_MAC else "xdg-open"
 
 PRIMARY_ACCENT_HEX = "#408FF4"
 
@@ -17,8 +22,16 @@ LOGO_PATH = REPO_ROOT / "assets" / "doji.png"
 SOUNDS_DIR = REPO_ROOT / "assets" / "sounds"
 
 
+def _mac_temp() -> str:
+    """The user's own temporary folder, which a session over SSH isn't told about."""
+    try:
+        return os.confstr(65537) or "/tmp"  # _CS_DARWIN_USER_TEMP_DIR
+    except (OSError, ValueError):
+        return "/tmp"
+
+
 def temp_root() -> Path:
-    base = os.environ.get("TMPDIR") or "/tmp"
+    base = os.environ.get("TMPDIR") or (_mac_temp() if IS_MAC else "/tmp")
     return Path(base) / TEMP_DIRECTORY_NAME
 
 

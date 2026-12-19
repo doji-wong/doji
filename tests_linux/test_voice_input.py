@@ -417,7 +417,7 @@ class RouteTests(unittest.TestCase):
         answer = self.post("/v1/voice/listen", {"action": "press"})
         self.assertFalse(answer["ok"])
         self.assertFalse(answer["listening"])
-        self.assertIn("omarchy-restart-shell", answer["summary"])
+        self.assertIn("can't show that it is listening", answer["summary"])
 
     def test_settings_show_whether_talking_is_ready(self) -> None:
         payload = self.post("/v1/agent/settings", {"voiceLanguages": ["en", "fil"]})
