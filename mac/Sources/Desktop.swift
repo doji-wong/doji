@@ -146,6 +146,7 @@ final class WindowList: @unchecked Sendable {
             guard Self.owner(one) != Self.mine, Self.seen(one), Self.box(one).width > 20, Self.box(one).height > 20 else { return nil }
             let owner = one[kCGWindowOwnerName as String] as? String ?? ""
             if ["SecurityAgent", "coreautha", "LocalAuthenticationRemoteService", "universalAccessAuthWarn"].contains(owner) { return "askpass " + owner }
+            if Self.level(one) == Int(CGWindowLevelForKey(.statusWindow)) && Self.box(one).height < 50 { return nil }   // an icon in the menu bar
             if owner == "Spotlight" { return owner }
             return Self.level(one) == Int(CGWindowLevelForKey(.popUpMenuWindow)) ? "menu of " + owner : nil
         }

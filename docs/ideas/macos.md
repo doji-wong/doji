@@ -30,8 +30,9 @@ Everything is in the first public version, but it is built in stages and each on
    whether it looks and feels right.* Control+Option+A asks, Control+Option+Escape stops. The two permissions for the screen are
    asked for in stage 3, when Doji can use them.
 3. **It sees and acts.** Windows, pictures, clicks, typing, Stop, the user's hands, the guard's questions, private mode. *Tried in
-   TextEdit: windows, pictures, elements, typing, shortcuts, the clipboard, clicks, scrolling. Still to try: Stop and the user's
-   hands, the arrow and the outline, "ask about this", private mode, a whole job by an agent.*
+   TextEdit: windows, pictures, elements, typing, shortcuts, the clipboard, clicks, scrolling. A job by Antigravity on the
+   screen worked, and private mode hid everything else. Still to try: Stop and the user's hands, the arrow and the outline, "ask
+   about this".*
 4. **The rest.** Voice, the pointing guide, games, automations at login, sounds.
 5. **Others can install it.** Free and open source, for Omarchy and macOS from one repository. On a Mac one command downloads
    the source and builds Doji there, so no paid Apple account is needed and macOS doesn't warn about an app from elsewhere.
