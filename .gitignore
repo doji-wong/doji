@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# The code graph some coding agents make
+graphify-out/
+
+# Logs, and what an editor leaves behind
+*.log
+*.swp
+.idea/
+.vscode/
+
+# Never in the project
+.env
+*.key
+*.pem

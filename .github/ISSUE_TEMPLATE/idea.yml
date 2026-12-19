@@ -1,0 +1,14 @@
+name: Idea
+description: Something Doji could do, or do better
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do that is hard now?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Doji to do instead?

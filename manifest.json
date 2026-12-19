@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "doji",
+  "name": "Doji",
+  "version": "1.0.0",
+  "author": "Vin Baldove",
+  "license": "MIT",
+  "description": "Ask your computer to do something, watch it happen, and take it back if it's wrong.",
+  "kinds": [
+    "service",
+    "panel",
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "service": "qml/DojiService.qml",
+    "panel": "qml/DojiControlPanel.qml",
+    "barWidget": "qml/DojiBarWidget.qml"
+  },
+  "keepLoaded": true
+}

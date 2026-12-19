@@ -1,0 +1,5 @@
+# The maintainer reviews every change. The guard and the gate decide what Doji may do, so they are named on purpose.
+*                          @doji-wong
+/doji_linux/guard.py       @doji-wong
+/doji_linux/run_gate.py    @doji-wong
+/SECURITY.md               @doji-wong

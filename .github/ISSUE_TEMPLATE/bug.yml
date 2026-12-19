@@ -1,0 +1,26 @@
+name: Bug
+description: Doji did something wrong, or nothing
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: A flaw that lets something act without your say-so is not a normal bug. Use the Security tab instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: ask
+    attributes:
+      label: What did you ask Doji to do?
+      description: The words, or the hotkey you used.
+  - type: input
+    id: setup
+    attributes:
+      label: Output of script/check_setup.sh (the line that is not OK)
+  - type: input
+    id: versions
+    attributes:
+      label: Omarchy, Hyprland and coding agent versions

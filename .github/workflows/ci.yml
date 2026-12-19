@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python -m pip install pillow
+      # The tests use fakes: no desktop, no agent and no network are needed.
+      - run: python -m unittest discover -t . -s tests_linux
+
+  speed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python -m pip install pillow
+      # Offline, and it stops if anything starts a program. The numbers are not compared: runners differ.
+      - run: python script/bench_speed.py --runs 5

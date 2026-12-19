@@ -1,0 +1,48 @@
+[
+  {
+    "title": "settings.agent",
+    "rows": [
+      { "key": "backend", "kind": "choice", "name": "agent.backend", "options": [["coding_agent", "agent.agent"], ["api", "agent.own"], ["instant", "agent.builtIn"]] },
+      { "key": "screenModel", "kind": "model", "name": "agent.screenModel", "help": "agent.screenModelHelp", "when": { "backend": ["coding_agent"] } },
+      { "key": "codingAgentModel", "kind": "model", "name": "agent.bigModel", "help": "agent.bigModelHelp", "when": { "backend": ["coding_agent"] } },
+      { "key": "quickModel", "kind": "model", "name": "agent.quickModel", "help": "agent.quickModelHelp", "when": { "backend": ["coding_agent"] } },
+      { "key": "planChoice", "kind": "choice", "name": "agent.plan", "help": "agent.planHelp", "options": [["most", "agent.planMost"], ["low", "agent.planLow"], ["mine", "agent.planMine"]], "when": { "backend": ["coding_agent"] } },
+      { "key": "workspaceDir", "kind": "text", "name": "agent.folder", "help": "agent.folderHelp", "when": { "backend": ["coding_agent"] } },
+      { "key": "apiBaseURL", "kind": "text", "name": "agent.address", "when": { "backend": ["api"] } },
+      { "key": "apiModel", "kind": "text", "name": "agent.model", "when": { "backend": ["api"] } },
+      { "key": "apiKeyEnvVar", "kind": "text", "name": "agent.key", "help": "agent.keyHelp", "when": { "backend": ["api"] } }
+    ]
+  },
+  {
+    "title": "settings.screen",
+    "rows": [
+      { "key": "fastReplies", "kind": "switch", "name": "screen.faster", "help": "screen.fasterHelp", "when": { "backend": ["coding_agent"], "screenEngine": ["fast"] } },
+      { "key": "interactionMode", "kind": "choice", "name": "screen.pace", "options": [["end_user", "screen.person"], ["fast", "screen.quick"]] },
+      { "key": "whenInterrupted", "kind": "choice", "name": "screen.interrupted", "help": "screen.interruptedHelp", "options": [["wait", "screen.wait"], ["pause", "screen.pause"]] },
+      { "key": "companionPosition", "kind": "choice", "name": "screen.place", "options": [["left", "screen.left"], ["center", "screen.center"], ["right", "screen.right"]] },
+      { "key": "nextMoves", "kind": "switch", "name": "screen.next" }
+    ]
+  },
+  {
+    "title": "settings.safety",
+    "rows": [
+      { "key": "privateApp", "kind": "choice", "name": "safety.private", "help": "safety.privateHelp", "options": "apps" },
+      { "key": "safetyMode", "kind": "choice", "name": "safety.ask", "help": "safety.askHelp", "options": [["auto_with_guardrails", "safety.sending"], ["confirm_destructive", "safety.more"], ["unrestricted", "safety.nothing"]] },
+      { "key": "previewMode", "kind": "choice", "name": "safety.preview", "options": [["multi_step", "safety.several"], ["always", "safety.always"], ["off", "safety.never"]] },
+      { "key": "agentPlanPreview", "kind": "switch", "name": "safety.agentSteps", "help": "safety.agentStepsHelp", "when": { "backend": ["coding_agent"], "previewMode": ["multi_step", "always"] } },
+      { "key": "keepFiles", "kind": "switch", "name": "safety.files", "help": "safety.filesHelp", "when": { "backend": ["coding_agent"] } },
+      { "key": "timeoutSeconds", "kind": "choice", "name": "safety.stopAfter", "options": [[0, "safety.never"], [1800, "time.halfHour"], [3600, "time.hour"], [14400, "time.fourHours"]] },
+      { "key": "inactivityTimeoutSeconds", "kind": "choice", "name": "safety.silentAfter", "options": [[0, "safety.never"], [600, "time.tenMinutes"], [1800, "time.halfHour"], [3600, "time.hour"]] }
+    ]
+  },
+  {
+    "title": "settings.voice",
+    "rows": [
+      { "key": "voiceLanguages", "kind": "languages", "name": "voice.languages", "placeholder": "voice.any", "when": { "canTalk": [true] } },
+      { "key": "voiceMode", "kind": "choice", "name": "voice.aloud", "check": "voice", "options": [["off", "voice.nothing"], ["summaries", "voice.answers"], ["actions", "voice.steps"]] },
+      { "key": "voice", "kind": "voice", "name": "voice.voice", "when": { "voiceMode": ["summaries", "actions"], "canSpeak": [true] } },
+      { "key": "ttsSpeed", "kind": "choice", "name": "voice.speed", "options": [[0.8, "voice.slower"], [1, "voice.normal"], [1.25, "voice.quicker"]], "when": { "voiceMode": ["summaries", "actions"], "canSpeak": [true] } },
+      { "key": "soundEffectsEnabled", "kind": "switch", "name": "voice.sounds" }
+    ]
+  }
+]
