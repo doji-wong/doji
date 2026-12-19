@@ -151,7 +151,12 @@ import WebKit
             new.contentView = view
             (window, page) = (new, view)
         }
-        page?.load(URLRequest(url: url))
+        if let page, !service.token.isEmpty, let host = url.host,
+           let cookie = HTTPCookie(properties: [.domain: host, .path: "/", .name: "doji_session", .value: service.token, .init("HttpOnly"): true]) {
+            page.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { page.load(URLRequest(url: url)) }
+        } else {
+            page?.load(URLRequest(url: url))
+        }
         NSApp.setActivationPolicy(.regular)   // a window belongs in the Dock and in the app switcher
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

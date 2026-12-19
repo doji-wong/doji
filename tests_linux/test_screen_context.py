@@ -269,7 +269,7 @@ class HttpTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _post(self, path: str, body: dict) -> dict:
-        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **self.runtime.auth_headers}, method="POST")
         with urllib.request.urlopen(req, timeout=5) as resp:
             return json.loads(resp.read())
 

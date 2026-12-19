@@ -23,6 +23,7 @@ if __package__ in (None, ""):  # run as a script
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     sys.path.remove(os.path.dirname(os.path.abspath(__file__)))  # our own linux/ and agent/ aren't top-level modules
 
+from doji_linux.branding import read_runtime_manifest  # noqa: E402
 from doji_linux.shell_commands import inspect, touched_paths  # noqa: E402
 
 # A little longer than a question stays open (run_gate.MAX_QUESTION_SECONDS).
@@ -39,13 +40,23 @@ def command_of(event: dict[str, Any]) -> str:
     return str(given.get("command") or "")
 
 
+def read_api_token() -> str:
+    """Read Doji's local key from env or the 0600 runtime manifest — never from command-line args."""
+    if token := os.environ.get("DOJI_API_TOKEN", "").strip():
+        return token
+    return str(read_runtime_manifest().get("token") or "").strip()
+
+
 def ask_doji(address: str, command: str, folder: str | None) -> dict[str, Any]:
     body = json.dumps({"command": command, "folder": folder})
+    headers = {"Content-Type": "application/json"}
+    if token := read_api_token():
+        headers["Authorization"] = f"Bearer {token}"
     until = time.monotonic() + GIVE_UP_SECONDS
     while True:
         connection = http.client.HTTPConnection(address.split("//", 1)[-1].rstrip("/"), timeout=75)
         try:
-            connection.request("POST", "/v1/check_command", body, {"Content-Type": "application/json"})
+            connection.request("POST", "/v1/check_command", body, headers)
             answer = json.loads(connection.getresponse().read())
         finally:
             connection.close()

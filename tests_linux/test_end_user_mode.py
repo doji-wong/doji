@@ -374,7 +374,7 @@ class TestSettingsPromptsAndRoutes(unittest.TestCase):
                     req = urllib.request.Request(
                         f"{base_url}{path}",
                         data=json.dumps(payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **rt.auth_headers},
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=5.0) as resp:

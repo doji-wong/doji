@@ -69,7 +69,7 @@ The user can take over the mouse and keyboard, or stop you, at any moment. The t
 
 Doji's HTTP API at `{{baseURL}}` accepts the same actions as POST routes, for
 example `{{baseURL}}/v1/open_app`, `{{baseURL}}/v1/click`, or `{{baseURL}}/v1/pointer_drag`.
-Use `curl` with a JSON body only when the MCP tools are unavailable.
+Use `curl -K "${TMPDIR:-/tmp}/doji/curl-auth"` with a JSON body only when the MCP tools are unavailable.
 
 <!-- interaction:end_user -->
 ## Tool choice (End-User Mode)

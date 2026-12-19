@@ -191,7 +191,7 @@ class PromptLibrary:
                 parts.append(
                     "## Direct HTTP desktop calls (no MCP loaded)\n\n"
                     "Doji's MCP tools are not attached in this session. Do NOT search for MCP tools or probe `/v1/tools`.\n"
-                    "Call Doji's local HTTP API directly with `curl -sS -X POST {{baseURL}}/v1/<action> -H 'Content-Type: application/json' -d '{...}'`.\n"
+                    "Call Doji's local HTTP API directly with `curl -sS -K \"${TMPDIR:-/tmp}/doji/curl-auth\" -X POST {{baseURL}}/v1/<action> -H 'Content-Type: application/json' -d '{...}'`.\n"
                     "Common endpoints: `open_app` (`{\"app\":\"...\"}`), `open_url` (`{\"url\":\"...\",\"newTab\":true}`), "
                     "`click` (`{\"window\":\"...\",\"x\":100,\"y\":200}`), `move_mouse` (`{\"window\":\"...\",\"x\":100,\"y\":200}`), "
                     "`pointer_drag` (`{\"window\":\"...\",\"fromX\":100,\"fromY\":200,\"toX\":300,\"toY\":200}`), "

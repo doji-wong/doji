@@ -6,7 +6,8 @@ request through a fast path or a coding-agent CLI; QML draws the UI.
 ## Where things are
 
 - `doji_linux/`: the daemon.
-  - `server.py`: HTTP + SSE on port 4747. `desktop_service.py`: every desktop action.
+  - `server.py`: HTTP + SSE on port 4747 (requires per-run Bearer token or `HttpOnly` `SameSite=Strict` session cookie;
+    writes `0600` `runtime-manifest.json`, `api-token`, `curl-auth` inside a `0700` temp dir). `desktop_service.py`: every desktop action.
   - `run_gate.py`: the gate every desktop action passes (stop, pause, the user taking over).
     `linux/takeover.py` notices the user's mouse and keyboard, only while a run is on. In a guide ("how do I…",
     `classifier.asks_to_be_shown`) the gate refuses every action, and `wait_for_step` waits until the user did the step.
@@ -57,8 +58,10 @@ request through a fast path or a coding-agent CLI; QML draws the UI.
   and `CompanionView.swift` are the dog, the pill and the card, `Windows.swift` their windows, `Overlay.swift` the blue edge
   around the pointer and the dog that points, `Rules.swift` what can be tested without a screen. `Line.swift` answers what the
   daemon asks, with `Desktop.swift`, `Elements.swift`, `Hands.swift` and `Voice.swift` (the microphone, the sounds).
-  `mac/build.sh` builds it, `mac/test.sh` checks it (both on a Mac, with Apple's command line tools only), and
-  `Doji --draw <folder>` makes a picture of every state. It shares `qml/i18n/en.json`.
+  `mac/build.sh` builds it (`--bundle` for standalone `Doji.app`, or dev mode), `mac/sign.sh` signs it with a per-Mac
+  Keychain certificate (`certificate leaf` requirement so permissions stay across updates and can't be spoofed),
+  `script/install_mac.sh` is the one-command installer and updater, `mac/test.sh` checks it (on a Mac, with Apple's command
+  line tools only), and `Doji --draw <folder>` makes a picture of every state. It shares `qml/i18n/en.json`.
 - `tests_linux/`: the tests. `__init__.py` takes away the names of the running Wayland and Hyprland sessions, so no test can
   reach the real desktop, keeps them from making a sound, and gives them settings of their own. `script/bench_speed.py`
   measures Doji's own speed offline (`docs/BENCHMARKS.md` is its output).

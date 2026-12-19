@@ -3,25 +3,33 @@
 Ask your computer to do something from anywhere, watch it happen, and take it back if it's wrong. Doji looks at your
 screen, clicks and types, and hands files and code to the agent you already use (Claude, Codex, Antigravity or OpenCode).
 
-Doji is for **Omarchy** (Arch Linux, Hyprland and Quickshell).
+Doji is for **Omarchy** (Arch Linux, Hyprland and Quickshell) and **macOS 14+** (Apple Silicon and Intel).
 
 ## Quickstart
+
+### Omarchy (Linux)
 
 ```bash
 git clone https://github.com/doji-wong/doji ~/.config/omarchy/plugins/doji
 ~/.config/omarchy/plugins/doji/script/setup_linux.sh
 ```
 
-One step: it installs what is missing, puts Doji in the shell and the bar, adds the hotkeys to `~/.config/hypr/bindings.lua`
-(with a backup), then checks everything and prints the command that fixes whatever is still missing. Then press
-`Super + Shift + A` and ask. Run it again any time; it leaves alone what is there.
+### macOS 14+ (Apple Silicon and Intel)
 
-| Hotkey | Does |
-|---|---|
-| `Super + Shift + A` | **Ask Doji.** Opens a field at the top of the screen. While a plan waits or Doji is paused, it goes to the buttons instead |
-| `Super + Alt + A` | **Ask about this.** Looks at the focused window, its text and what you selected first: "explain this", "fix this error", "reply to this". `Enter` without words explains it |
-| `Super + Alt + D` | **Talk to Doji** while you hold it, after a one-time `script/setup_speech.sh`. See [Talking to Doji](#talking-to-doji) |
-| `Super + Shift + Escape` | **Stop Doji** at once, from any app. `Escape` twice does the same while Doji works |
+```sh
+curl -fsSL https://raw.githubusercontent.com/doji-wong/doji/main/script/install_mac.sh | sh
+```
+
+One command: it downloads the source, fetches Doji's own Python 3.12 (SHA-256 verified), builds `Doji.app` locally into
+`/Applications` (or `~/Applications`), and signs it with a per-Mac certificate in your login keychain so macOS doesn't warn
+about an app from elsewhere and keeps your permissions across updates. Run the same command again to update.
+
+| Hotkey (Omarchy) | Hotkey (macOS) | Does |
+|---|---|---|
+| `Super + Shift + A` | `Control + Option + A` | **Ask Doji.** Opens a field at the top of the screen. While a plan waits or Doji is paused, it goes to the buttons instead |
+| `Super + Alt + A` | `Control + Option + D` | **Ask about this.** Looks at the focused window, its text and what you selected first: "explain this", "fix this error", "reply to this". `Enter` without words explains it |
+| `Super + Alt + D` | `Control + Option + S` | **Talk to Doji** while you hold it, after a one-time speech setup. See [Talking to Doji](#talking-to-doji) |
+| `Super + Shift + Escape` | `Control + Option + Escape` | **Stop Doji** at once, from any app. `Escape` twice does the same while Doji works |
 
 - **Something doesn't work?** `script/check_setup.sh` says what Doji needs, what is missing and how to fix it. The settings
   show the same list.
@@ -91,8 +99,9 @@ time. Skills you write, pin or change yourself may press keys and type.
 next click or key while the panel is open, because the panel has the keyboard.
 
 The same panel opens in a browser at http://127.0.0.1:4747/control, with its own light and dark colors. It answers only to
-this computer. Set `DOJI_PORT` to use another port (`0` picks a random one); if 4747 is taken, Doji uses a free port and
-writes it to `${TMPDIR:-/tmp}/doji/runtime-manifest.json`.
+this computer and requires Doji's per-run local key (`${TMPDIR:-/tmp}/doji/api-token`, readable only by you; Doji's Mac app
+unlocks its own panel window automatically). Set `DOJI_PORT` to use another port (`0` picks a random one); if 4747 is taken,
+Doji uses a free port and writes it to `${TMPDIR:-/tmp}/doji/runtime-manifest.json`.
 
 ### What Doji looks at
 

@@ -6,7 +6,14 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PYTHON="$(command -v python3)"
+BUNDLED_PYTHON="$ROOT_DIR/../python/bin/python3"
+if [ -n "${DOJI_PYTHON:-}" ]; then
+  PYTHON="$DOJI_PYTHON"
+elif [ -x "$BUNDLED_PYTHON" ]; then
+  PYTHON="$(cd "$(dirname "$BUNDLED_PYTHON")" && pwd)/$(basename "$BUNDLED_PYTHON")"
+else
+  PYTHON="$(command -v python3)"
+fi
 NAME="doji"
 REMOVE=0
 [ "${1:-}" = "--remove" ] && REMOVE=1

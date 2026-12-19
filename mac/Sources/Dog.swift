@@ -58,7 +58,7 @@ struct Pose: VectorArithmetic {
     static let zero = Pose()
     static func + (a: Pose, b: Pose) -> Pose { Pose(zip(a.parts, b.parts).map(+)) }
     static func - (a: Pose, b: Pose) -> Pose { Pose(zip(a.parts, b.parts).map(-)) }
-    mutating func scale(by by: Double) { self = Pose(parts.map { $0 * by }) }
+    mutating func scale(by: Double) { self = Pose(parts.map { $0 * by }) }
     var magnitudeSquared: Double { parts.reduce(0) { $0 + $1 * $1 } }
 }
 

@@ -17,9 +17,11 @@ Item {
   readonly property string home: Quickshell.env("HOME")
   readonly property string tmpDir: (Quickshell.env("TMPDIR") || "/tmp").replace(/\/$/, "")
   readonly property string manifestPath: tmpDir + "/doji/runtime-manifest.json"
+  readonly property string curlAuthPath: tmpDir + "/doji/curl-auth"
   readonly property string pluginDir: (manifest && manifest.__sourceDir) ? String(manifest.__sourceDir) : (home + "/.config/omarchy/plugins/doji")
 
   property string baseURL: ""
+  property string apiToken: ""
   property bool daemonReady: false
   property bool activeRun: false
   // idle | working | waiting | showing | paused | asking | stopped, and why it is paused (see doji_linux/run_gate.py).
@@ -122,23 +124,28 @@ Item {
     }
   }
 
-  // The daemon writes its address here. Start one only when there is no address, or nobody answers
+  // The daemon writes its address and local key here. Start one only when there is no address, or nobody answers
   // there: two daemons at once would run every automation twice.
   function readManifestText(raw) {
-    var url = ""
-    try { url = String(JSON.parse(String(raw || "")).baseURL || "").replace(/\/$/, "") } catch (e) {}
-    if (url) probeHealthAndConnect(url)
+    var url = "", tok = ""
+    try {
+      var parsed = JSON.parse(String(raw || ""))
+      url = String(parsed.baseURL || "").replace(/\/$/, "")
+      tok = String(parsed.token || "")
+    } catch (e) {}
+    if (url) probeHealthAndConnect(url, tok)
     else ensureDaemonStarted()
   }
 
-  function probeHealthAndConnect(candidateUrl) {
+  function probeHealthAndConnect(candidateUrl, candidateToken) {
     var xhr = new XMLHttpRequest()
     xhr.open("GET", candidateUrl + "/health")
     xhr.onreadystatechange = function() {
       if (xhr.readyState !== XMLHttpRequest.DONE) return
       if (xhr.status === 200) {
-        if (candidateUrl !== baseURL || !daemonReady) {
+        if (candidateUrl !== baseURL || candidateToken !== apiToken || !daemonReady) {
           baseURL = candidateUrl
+          apiToken = candidateToken || ""
           daemonReady = true
           startProblem = ""
           startExplained = false
@@ -149,6 +156,7 @@ Item {
       } else {
         // The address is from a daemon that is gone.
         baseURL = ""
+        apiToken = ""
         daemonReady = false
         ensureDaemonStarted()
       }
@@ -168,7 +176,7 @@ Item {
   function reconnectSse() {
     if (!baseURL) return
     if (sseProc.running) sseProc.running = false
-    sseProc.command = ["curl", "-sN", "--no-buffer", baseURL + "/v1/cursor/events?loaded=" + Math.floor(loadedAt)]
+    sseProc.command = ["curl", "-sN", "--no-buffer", "-K", curlAuthPath, baseURL + "/v1/cursor/events?loaded=" + Math.floor(loadedAt)]
     sseProc.running = true
   }
 
@@ -269,16 +277,21 @@ Item {
     }
     var xhr = new XMLHttpRequest()
     xhr.open(method, baseURL + path)
+    if (apiToken) {
+      xhr.setRequestHeader("Authorization", "Bearer " + apiToken)
+    }
     if (bodyObj !== null && bodyObj !== undefined) {
       xhr.setRequestHeader("Content-Type", "application/json")
     }
     xhr.onreadystatechange = function() {
       if (xhr.readyState === XMLHttpRequest.DONE) {
-        if (xhr.status === 0) {
+        if (xhr.status === 0 || xhr.status === 401) {
           daemonReady = false
           baseURL = ""
-          ensureDaemonStarted()
-          if (callback) callback(0, null)
+          apiToken = ""
+          manifestFile.reload()
+          if (xhr.status === 0) ensureDaemonStarted()
+          if (callback) callback(xhr.status, null)
           return
         }
         var parsed = null
@@ -467,7 +480,7 @@ Item {
     // One curl per request, so a new one never cuts off an answer that is still coming in.
     var proc = askProcComponent.createObject(serviceRoot, { serial: runSerial })
     proc.command = [
-      "curl", "-sN", "--no-buffer", "-X", "POST",
+      "curl", "-sN", "--no-buffer", "-K", curlAuthPath, "-X", "POST",
       "-H", "Content-Type: application/json",
       "--data-binary", JSON.stringify(body),
       baseURL + "/v1/agent/ask"

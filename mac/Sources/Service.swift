@@ -12,6 +12,7 @@ import AppKit
     @Published private(set) var settings: [String: Any] = [:]
     @Published private(set) var automations: [String: Any] = [:]
     @Published private(set) var baseURL = ""
+    private(set) var token = ""
     @Published private(set) var dogAway = false        // it is next to something it shows (Overlay.swift)
     @Published private(set) var voiceState = ""        // "" | listening | hearing: it turns it into words
     let loudness = Loudness()
@@ -63,8 +64,9 @@ import AppKit
         connecting = true
         Task {
             defer { connecting = false }
-            if let url = core.address(), let found = await get(url + "/health"), found["contractVersion"] != nil {
-                baseURL = url
+            if let link = core.connection(), let found = await get(link.url + "/health", authenticated: false), found["contractVersion"] != nil {
+                baseURL = link.url
+                token = link.token
                 startProblem = ""
                 companion?.welcome()
                 listen()
@@ -124,6 +126,7 @@ import AppKit
     private func lost() {
         listening?.cancel()
         baseURL = ""
+        token = ""
         othersRun = false
         away = false
         line = nil
@@ -139,16 +142,21 @@ import AppKit
 
     private func listen() {
         listening?.cancel()
-        let url = baseURL
+        let url = baseURL, key = token
         listening = Task { [weak self, web, loadedAt] in
             while !Task.isCancelled {
-                if let where_ = URL(string: "\(url)/v1/cursor/events?loaded=\(loadedAt)"), let (bytes, _) = try? await web.bytes(from: where_) {
-                    do {
-                        for try await line in bytes.lines { if let event = Rules.event(line) { self?.take(event) } }
-                    } catch {}
+                if let where_ = URL(string: "\(url)/v1/cursor/events?loaded=\(loadedAt)") {
+                    var req = URLRequest(url: where_)
+                    if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+                    if let (bytes, response) = try? await web.bytes(for: req) {
+                        if (response as? HTTPURLResponse)?.statusCode == 401 { self?.lost(); return }
+                        do {
+                            for try await line in bytes.lines { if let event = Rules.event(line) { self?.take(event) } }
+                        } catch {}
+                    }
                 }
                 if Task.isCancelled { return }
-                if await self?.get(url + "/health") == nil { self?.lost(); return }
+                if await self?.get(url + "/health", authenticated: false) == nil { self?.lost(); return }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -380,18 +388,22 @@ import AppKit
         var request = URLRequest(url: URL(string: baseURL + path)!, timeoutInterval: seconds)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         return request
     }
     @discardableResult private func call(_ path: String, _ body: [String: Any] = [:], seconds: Double = 86400) async -> [String: Any]? {
-        guard !baseURL.isEmpty, let (data, _) = try? await web.data(for: post(path, body, seconds: seconds)) else { return nil }
+        guard !baseURL.isEmpty, let (data, response) = try? await web.data(for: post(path, body, seconds: seconds)) else { return nil }
+        if (response as? HTTPURLResponse)?.statusCode == 401 { lost(); return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
-    private func get(_ url: String) async -> [String: Any]? {
+    private func get(_ url: String, authenticated: Bool = true) async -> [String: Any]? {
         guard let url = URL(string: url) else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
-        guard let (data, _) = try? await web.data(for: request) else { return nil }
+        if authenticated, !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await web.data(for: request) else { return nil }
+        if authenticated, (response as? HTTPURLResponse)?.statusCode == 401 { lost(); return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 }
@@ -438,9 +450,10 @@ struct Core {
         }.value
     }
 
-    func address() -> String? {
+    func connection() -> (url: String, token: String)? {
         guard let data = FileManager.default.contents(atPath: temp + "/doji/runtime-manifest.json"),
-              let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return said["baseURL"] as? String
+              let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let url = said["baseURL"] as? String else { return nil }
+        return (url, said["token"] as? String ?? "")
     }
 }

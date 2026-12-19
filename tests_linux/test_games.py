@@ -406,7 +406,7 @@ class WholeGameTests(Board):
         with self.gate.run("play chess", can_look=True):
             hand.start()
             request = urllib.request.Request(
-                f"{base}{TOOL_TO_PATH['your_turn']}", json.dumps({"clicks": 2}).encode(), {"Content-Type": "application/json"}
+                f"{base}{TOOL_TO_PATH['your_turn']}", json.dumps({"clicks": 2}).encode(), {"Content-Type": "application/json", **self.runtime.auth_headers}
             )
             with urllib.request.urlopen(request, timeout=10) as answer:
                 self.assertEqual(json.load(answer)["user"], DONE)

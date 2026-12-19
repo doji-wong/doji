@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hmac
+import http.cookies
 import json
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 import urllib.request
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +26,7 @@ from .agent.automations import AutomationStore
 from .agent.fast_engine import FastEngine
 from .file_undo import FileKeeper
 from .agent.service import AgentRouteService
-from .branding import CONTRACT_VERSION, IS_MAC, REPO_ROOT, runtime_manifest_path, script_command
+from .branding import CONTRACT_VERSION, IS_MAC, REPO_ROOT, runtime_manifest_path, script_command, write_private_file
 from .config import SettingsStore
 from .companion import CompanionSpot, look_behind
 from .cursor_hub import CursorHub
@@ -40,14 +44,19 @@ from .route_catalog import API_GUIDE, bootstrap_routes, public_routes_response
 # Doji only listens on this computer, but any web page open in a browser here could still send it
 # requests. Browsers name the page in Origin, and the name they looked up in Host.
 _OWN_NAMES = ("127.0.0.1", "localhost", "[::1]")
+AUTH_COOKIE = "doji_session"
+_AUTH_WINDOW_SECONDS = 900.0
+_AUTH_MAX_FAILURES = 10
 
 
-def from_this_computer(host: str | None, origin: str | None) -> bool:
+def from_this_computer(host: str | None, origin: str | None, fetch_site: str | None = None) -> bool:
     """False for a request a web page made. Doji's own control panel is served from the same address."""
 
     def own(address: str) -> bool:
         return re.sub(r":\d+$", "", address.strip().lower()) in _OWN_NAMES
 
+    if fetch_site and fetch_site.strip().lower() == "cross-site":
+        return False
     if host and not own(host):
         return False
     return not origin or (origin.lower().startswith("http://") and own(origin[7:]) and origin[7:].lower() == (host or "").strip().lower())
@@ -112,9 +121,13 @@ class DojiRuntime:
         fast_engine: FastEngine | None = None,
         speech_input: SpeechInput | None = None,
         watch_input: bool = False,
+        api_token: str | None = None,
     ) -> None:
         self.host = host
         self.requested_port = port
+        self.api_token: str = api_token if api_token else secrets.token_urlsafe(32)
+        self._auth_lock = threading.Lock()
+        self._auth_failures: deque[float] = deque()
         self.settings_store = settings_store or SettingsStore()
         app = _mac_app()
         self.sound_player = SoundPlayer(
@@ -168,6 +181,27 @@ class DojiRuntime:
         self.ask_keepalive_seconds: float = 15.0
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+
+    @property
+    def auth_headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_token}"}
+
+    def check_token(self, candidate: str) -> bool:
+        return bool(candidate) and hmac.compare_digest(candidate, self.api_token)
+
+    def _auth_rate_limited(self) -> bool:
+        now = time.monotonic()
+        with self._auth_lock:
+            while self._auth_failures and now - self._auth_failures[0] > _AUTH_WINDOW_SECONDS:
+                self._auth_failures.popleft()
+            return len(self._auth_failures) >= _AUTH_MAX_FAILURES
+
+    def _record_auth_failure(self) -> None:
+        now = time.monotonic()
+        with self._auth_lock:
+            while self._auth_failures and now - self._auth_failures[0] > _AUTH_WINDOW_SECONDS:
+                self._auth_failures.popleft()
+            self._auth_failures.append(now)
 
     def _input_watcher(self) -> Any:
         def pointer() -> tuple[float, float] | None:
@@ -270,12 +304,15 @@ class DojiRuntime:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
-            def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+            def _send_json(self, payload: dict[str, Any], status: int = 200, extra_headers: dict[str, str] | None = None) -> None:
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                for name, value in (extra_headers or {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(raw)
 
@@ -296,7 +333,14 @@ class DojiRuntime:
                 parsed = json.loads(raw.decode("utf-8"))
                 return parsed if isinstance(parsed, dict) else {}
 
-            def _error(self, code: str, message: str, status: int = 400, recovery: list[str] | None = None) -> None:
+            def _error(
+                self,
+                code: str,
+                message: str,
+                status: int = 400,
+                recovery: list[str] | None = None,
+                extra_headers: dict[str, str] | None = None,
+            ) -> None:
                 self._send_json(
                     {
                         "contractVersion": CONTRACT_VERSION,
@@ -307,13 +351,41 @@ class DojiRuntime:
                         "recovery": recovery or [],
                     },
                     status=status,
+                    extra_headers=extra_headers,
                 )
 
             def _refuse_web_pages(self) -> bool:
-                if from_this_computer(self.headers.get("Host"), self.headers.get("Origin")):
+                if from_this_computer(self.headers.get("Host"), self.headers.get("Origin"), self.headers.get("Sec-Fetch-Site")):
                     return False
                 self.close_connection = True
                 self._error("forbidden", "Web pages can't use Doji.", status=403)
+                return True
+
+            def _token_from_request(self) -> str:
+                auth = str(self.headers.get("Authorization") or "").strip()
+                if auth.lower().startswith("bearer "):
+                    return auth[7:].strip()
+                raw_cookie = str(self.headers.get("Cookie") or "")
+                if raw_cookie:
+                    jar = http.cookies.SimpleCookie()
+                    try:
+                        jar.load(raw_cookie)
+                    except http.cookies.CookieError:
+                        return ""
+                    morsel = jar.get(AUTH_COOKIE)
+                    if morsel is not None:
+                        return str(morsel.value or "").strip()
+                return ""
+
+            def _require_auth(self) -> bool:
+                if runtime.check_token(self._token_from_request()):
+                    return False
+                self._error(
+                    "unauthorized",
+                    "Doji requires its local key.",
+                    status=401,
+                    extra_headers={"WWW-Authenticate": "Bearer"},
+                )
                 return True
 
             def do_GET(self) -> None:  # noqa: N802
@@ -332,6 +404,8 @@ class DojiRuntime:
                             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                         }
                     )
+                    return
+                if self._require_auth():
                     return
                 if path == "/v1/bootstrap":
                     perms, instructions = probe_permissions(runtime.base_url, runtime.desktop.input)
@@ -426,6 +500,29 @@ class DojiRuntime:
                     body = self._read_json()
                 except Exception as exc:
                     self._error("invalid_json", f"Invalid JSON request body: {exc}", status=400)
+                    return
+
+                if path == "/v1/auth/session":
+                    if runtime._auth_rate_limited():
+                        self._error("rate_limited", "Too many failed key attempts. Wait a few minutes and try again.", status=429)
+                        return
+                    candidate = str(body.get("token") or "").strip()
+                    if not runtime.check_token(candidate):
+                        runtime._record_auth_failure()
+                        self._error("unauthorized", "That key doesn't match Doji's local key.", status=401)
+                        return
+                    self._send_json(
+                        {"contractVersion": CONTRACT_VERSION, "ok": True},
+                        extra_headers={"Set-Cookie": f"{AUTH_COOKIE}={runtime.api_token}; HttpOnly; SameSite=Strict; Path=/"},
+                    )
+                    return
+                if path == "/v1/auth/logout":
+                    self._send_json(
+                        {"contractVersion": CONTRACT_VERSION, "ok": True},
+                        extra_headers={"Set-Cookie": f"{AUTH_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"},
+                    )
+                    return
+                if self._require_auth():
                     return
 
                 try:
@@ -1021,6 +1118,7 @@ class DojiRuntime:
         manifest = {
             "contractVersion": CONTRACT_VERSION,
             "baseURL": self.base_url,
+            "token": self.api_token,
             "startedAt": self.started_at,
             "pid": os.getpid(),
             "permissions": perms,
@@ -1028,10 +1126,10 @@ class DojiRuntime:
             "guide": API_GUIDE,
             "routes": bootstrap_routes(self.base_url or ""),
         }
-        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.manifest_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, self.manifest_path)
+        write_private_file(self.manifest_path, json.dumps(manifest, indent=2) + "\n")
+        # Written as 0600 files so shell scripts and curl never put the key on the command line (ps aux).
+        write_private_file(self.manifest_path.with_name("curl-auth"), f'header = "Authorization: Bearer {self.api_token}"\n')
+        write_private_file(self.manifest_path.with_name("api-token"), f"{self.api_token}\n")
 
     def stop(self) -> None:
         self.agent.automations.stop()
@@ -1048,5 +1146,7 @@ class DojiRuntime:
                 data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
                 if data.get("pid") == os.getpid():
                     self.manifest_path.unlink(missing_ok=True)
+                    self.manifest_path.with_name("curl-auth").unlink(missing_ok=True)
+                    self.manifest_path.with_name("api-token").unlink(missing_ok=True)
         except Exception:
             pass

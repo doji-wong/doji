@@ -208,7 +208,7 @@ class RouteTests(unittest.TestCase):
         self.addCleanup(manifest.stop)
 
     def setup(self) -> dict[str, Any]:
-        with urllib.request.urlopen(self.base + "/v1/setup", timeout=10) as reply:
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/v1/setup", headers=self.runtime.auth_headers), timeout=10) as reply:
             return json.load(reply)
 
     def test_only_the_shell_counts_as_doji_on_the_screen(self) -> None:
@@ -216,7 +216,7 @@ class RouteTests(unittest.TestCase):
             return next(c for c in self.setup()["checks"] if c["id"] == "running")
 
         def connected(path: str) -> Any:
-            reply = urllib.request.urlopen(self.base + path, timeout=10)
+            reply = urllib.request.urlopen(urllib.request.Request(self.base + path, headers=self.runtime.auth_headers), timeout=10)
             reply.readline()  # the snapshot: it is connected
             return reply
 

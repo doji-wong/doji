@@ -170,7 +170,7 @@ class SeeingTests(Base):
                 ("type_text", {"window": "SECRET", "text": "hi"}), ("fetch_window", {"window": "SECRET"}), ("open_app", {"app": "bank"}),
                 ("agent/context", {}),
             ):
-                request = urllib.request.Request(f"{base}/v1/{route}", json.dumps(body).encode(), {"Content-Type": "application/json"})
+                request = urllib.request.Request(f"{base}/v1/{route}", json.dumps(body).encode(), {"Content-Type": "application/json", **self.runtime.auth_headers})
                 try:
                     with urllib.request.urlopen(request, timeout=5) as reply:
                         said = reply.read().decode()

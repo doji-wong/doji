@@ -92,7 +92,7 @@ class RouteTests(Base):
 
     def call(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json"})
+        request = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json", **self.runtime.auth_headers})
         with urllib.request.urlopen(request, timeout=5) as reply:
             return json.loads(reply.read())
 

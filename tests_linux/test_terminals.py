@@ -39,7 +39,7 @@ class LookInsideTests(unittest.TestCase):
         self.assertFalse(seen.wants_password)
 
     def test_a_program_in_front_gets_the_text_itself(self) -> None:
-        seen = self.inside("sh", "-mic", "cat; true", until=lambda t: "cat" in t.programs)
+        seen = self.inside("sh", "-mic", "cat; true", until=lambda t: t.programs == {"cat"})
         self.assertEqual((seen.programs, seen.at_prompt, seen.runs_commands), ({"cat"}, False, False))
 
     def test_a_hidden_prompt_wants_a_password(self) -> None:

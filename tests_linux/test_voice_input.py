@@ -360,7 +360,7 @@ class RouteTests(unittest.TestCase):
         self.shell = self.runtime.cursor_hub.subscribe(shell_loaded=1.0)
 
     def post(self, path: str, body: dict) -> dict:
-        request = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        request = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **self.runtime.auth_headers})
         with urllib.request.urlopen(request, timeout=5) as reply:
             return json.load(reply)
 

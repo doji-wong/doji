@@ -267,5 +267,10 @@
   "mac.cut": "Cut",
   "mac.paste": "Paste",
   "mac.selectAll": "Select all",
-  "mac.window": "Window"
+  "mac.window": "Window",
+  "auth.title": "Unlock Doji",
+  "auth.help": "Paste Doji's local key to open the control panel in this browser (from your temp folder's doji/api-token file).",
+  "auth.placeholder": "Local key",
+  "auth.unlock": "Unlock",
+  "auth.required": "Doji requires its local key."
 }

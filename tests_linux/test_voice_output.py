@@ -213,7 +213,7 @@ class TestVoiceHTTPRoutes(unittest.TestCase):
             base_url = runtime.start(write_manifest=False)
             try:
                 # GET /v1/voice/status
-                with urllib.request.urlopen(f"{base_url}/v1/voice/status", timeout=5) as resp:
+                with urllib.request.urlopen(urllib.request.Request(f"{base_url}/v1/voice/status", headers=runtime.auth_headers), timeout=5) as resp:
                     status_data = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("ready", status_data)
                 self.assertIn("piper", status_data)
@@ -221,7 +221,7 @@ class TestVoiceHTTPRoutes(unittest.TestCase):
                 self.assertIn("espeakNg", status_data)
 
                 # GET /v1/agent/settings includes ttsStatus
-                with urllib.request.urlopen(f"{base_url}/v1/agent/settings", timeout=5) as resp:
+                with urllib.request.urlopen(urllib.request.Request(f"{base_url}/v1/agent/settings", headers=runtime.auth_headers), timeout=5) as resp:
                     settings_data = json.loads(resp.read().decode("utf-8"))
                 self.assertIn("ttsStatus", settings_data)
                 self.assertIn("voiceMode", settings_data)
@@ -231,7 +231,7 @@ class TestVoiceHTTPRoutes(unittest.TestCase):
                     req = urllib.request.Request(
                         f"{base_url}/v1/voice/test",
                         data=json.dumps({"text": "Hello Doji"}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **runtime.auth_headers},
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=5) as resp:
@@ -244,7 +244,7 @@ class TestVoiceHTTPRoutes(unittest.TestCase):
                 req = urllib.request.Request(
                     f"{base_url}/v1/voice/stop",
                     data=b"{}",
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", **runtime.auth_headers},
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=5) as resp:

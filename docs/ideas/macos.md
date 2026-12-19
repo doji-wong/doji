@@ -42,6 +42,12 @@ Everything is in the first public version, but it is built in stages and each on
    the source and builds Doji there, so no paid Apple account is needed and macOS doesn't warn about an app from elsewhere.
    A ready-made download signed by Apple can come later. Updates build it again; the permissions must stay, with a signature
    that another program can't copy. Port 4747 needs a key first, or any program could act through Doji's permissions.
+   *Built and tried on the real Mac (`script/install_mac.sh`, `mac/sign.sh`, `mac/build.sh --bundle`, port 4747 Bearer/cookie
+   key across `server.py`, `DojiService.qml`, `Service.swift`, `Windows.swift`, `mcp_server.py`, `guard_hook.py`, `panel.js`).
+   First install and update both pinned the same per-Mac Keychain `certificate leaf` designated requirement (rejecting an
+   ad-hoc spoof app with the same bundle id), and the bundled daemon rejected unauthenticated requests with 401 while
+   accepting `curl-auth` and `HttpOnly` `SameSite=Strict` browser sessions. Still to try by hand in Mac Terminal: running
+   `script/install_mac.sh` against the user's real login keychain into `/Applications`.*
 
 A stage is done when it was tried on the real Mac, not when it compiles.
 
@@ -71,10 +77,14 @@ A stage is done when it was tried on the real Mac, not when it compiles.
   `CGEventSource.secondsSinceLastEventType`.
 - **The pointer's soft shadow made the blue edge look too large**, so Doji masks out semi-transparent pixels before drawing
   the 1.4 pt edge around the cursor's shape.
+- **Self-signed local code-signing works without trusting a custom CA**: `security find-identity -p codesigning` (without
+  `-v`) finds the per-Mac identity's SHA-1 hash, and `codesign --sign <SHA-1>` automatically pins `designated => identifier
+  "io.github.doji-wong.doji" and certificate leaf = H"<SHA-1>"`, passing `codesign --verify --deep --strict` even with
+  standalone Python bundled inside `Contents/Resources/python`.
 
 ## To check
 
-- [x] Permissions stay after an update: they did after building again, with the fixed signature rule in `mac/build.sh`.
+- [x] Permissions stay after an update: `mac/sign.sh` signs with a per-Mac Keychain certificate (`certificate leaf = H"..."`), keeping an identical designated requirement across updates while rejecting ad-hoc binaries claiming the same bundle id.
 - [x] The user's own mouse and Doji's can be told apart: Doji marks what it sends, and how far the pointer went is measured, because the event's own number can be empty.
 - [x] The agents' command-line programs are found (`mac/shell_path.py` asks the user's shell; to be tried from the Dock): an app started from the Dock doesn't have the terminal's PATH.
 - [ ] Screen Recording asks again from time to time on newer macOS versions. How often, and does a run survive it?

@@ -148,7 +148,7 @@ class TestSSEKeepaliveAndNotifications(unittest.TestCase):
                     req = urllib.request.Request(
                         f"{base_url}/v1/agent/ask",
                         data=json.dumps({"prompt": "scrape everything"}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", **runtime.auth_headers},
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=5) as resp:

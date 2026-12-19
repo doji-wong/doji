@@ -256,8 +256,11 @@ def check_pillow() -> Check | None:
 
 def _ask_daemon() -> dict[str, Any] | None:
     try:
-        address = json.loads(runtime_manifest_path().read_text(encoding="utf-8"))["baseURL"]
-        with urllib.request.urlopen(f"{address}/v1/setup", timeout=30.0) as reply:
+        manifest = json.loads(runtime_manifest_path().read_text(encoding="utf-8"))
+        address = manifest["baseURL"]
+        headers = {"Authorization": f"Bearer {manifest['token']}"} if manifest.get("token") else {}
+        req = urllib.request.Request(f"{address}/v1/setup", headers=headers)
+        with urllib.request.urlopen(req, timeout=30.0) as reply:
             return json.load(reply)
     except urllib.error.HTTPError:  # a Doji from before this check
         return report([_old_daemon()])

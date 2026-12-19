@@ -735,7 +735,7 @@ class CodingAgentPlanner:
         if include_http_hint and base_url and tier == "answer":
             http_block = (
                 f"If you need a desktop action and Doji's MCP tools are not loaded, POST JSON to "
-                f"{base_url}/v1/<action> (for example {base_url}/v1/open_app) with curl.\n"
+                f"{base_url}/v1/<action> (for example {base_url}/v1/open_app) with curl -K \"${{TMPDIR:-/tmp}}/doji/curl-auth\".\n"
             )
 
         screen_block = ""

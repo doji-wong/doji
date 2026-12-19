@@ -257,7 +257,7 @@ class HttpTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _post(self, path: str, body: dict) -> dict:
-        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **self.runtime.auth_headers}, method="POST")
         with urllib.request.urlopen(req, timeout=5) as resp:
             return json.loads(resp.read())
 
@@ -271,7 +271,7 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(exported["ok"])
         imported = self._post("/v1/agent/skills/import", {"path": exported["path"]})
         self.assertEqual(imported["counts"]["skipped"], 1)
-        with urllib.request.urlopen(self.base + "/v1/agent/skills", timeout=5) as resp:
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/v1/agent/skills", headers=self.runtime.auth_headers), timeout=5) as resp:
             listed = json.loads(resp.read())
         self.assertEqual(listed["skills"][0]["steps"], ["pause music"])
 

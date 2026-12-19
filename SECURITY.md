@@ -15,7 +15,10 @@ You will get an answer within a week. A fix comes first, then a note about it in
 - A way around the **gate** (stop, pause, the user taking over) or the **guard** (what Doji refuses, or asks you about before
   it sends, buys or deletes). Both are described in [AGENTS.md](AGENTS.md).
 - A way for a web page, another program or another user to reach the daemon on port 4747 and act on your desktop. The daemon
-  listens on `127.0.0.1` only.
+  listens on `127.0.0.1` only, checks `Host`/`Origin`/`Sec-Fetch-Site`, and requires a per-run 256-bit local key stored in
+  `0600` files inside a `0700` temp folder (`runtime-manifest.json`, `api-token`, `curl-auth`).
+- On macOS, a way for another app to copy `Doji.app`'s code signature and inherit its Accessibility, Screen Recording or
+  Microphone permissions (`mac/sign.sh` binds the designated requirement to a per-Mac certificate in the user's login keychain).
 - Doji clicking, typing or changing anything while it only **shows** the user where something is.
 - **Private mode** showing an agent anything from a window, the clipboard or a title of an app that isn't shared. What it
   doesn't cover is in the README.

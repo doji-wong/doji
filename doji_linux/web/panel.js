@@ -18,10 +18,11 @@ const t = (key) => words.t(key)
 // What Doji told us last.
 const doji = { groups: [], settings: {}, setup: {}, runs: [], actions: [], automations: {}, skills: [], usage: {} }
 // What it is doing.
-const now = { state: "idle", task: "", progress: "", question: null, plan: null, answer: null, offline: false }
+const now = { state: "idle", task: "", progress: "", question: null, plan: null, answer: null, offline: false, locked: false }
 // The rows that are open, by key.
 const open = new Set()
 const byId = (id) => document.getElementById(id)
+let listening = false
 
 // ---- Talking to Doji ----
 
@@ -32,6 +33,12 @@ function post(body) {
 async function call(path, body) {
   try {
     const response = await fetch(path, body && post(body))
+    if (response.status === 401 && path !== "/v1/auth/session") {
+      now.locked = true
+      now.offline = false
+      draw()
+      return { ok: false, status: 401, summary: t("auth.required") }
+    }
     const reply = await response.json()
     return { ...reply, ok: response.ok && reply.ok !== false, summary: String(reply.summary || reply.message || "") }
   } catch {
@@ -164,6 +171,8 @@ function hear(event) {
 }
 
 function listen() {
+  if (listening || now.locked) return
+  listening = true
   const events = new EventSource("/v1/cursor/events")
   events.onopen = () => {
     now.offline = false
@@ -171,9 +180,17 @@ function listen() {
   }
   events.onmessage = (message) => hear(JSON.parse(message.data))
   events.onerror = () => {
+    if (now.locked) {
+      events.close()
+      listening = false
+      return
+    }
     now.offline = true
     draw()
-    if (events.readyState === EventSource.CLOSED) setTimeout(listen, 3000)   // else the browser tries again itself
+    if (events.readyState === EventSource.CLOSED) {
+      listening = false
+      setTimeout(listen, 3000)   // else the browser tries again itself
+    }
   }
 }
 
@@ -311,6 +328,29 @@ function onEnter(go) {
 // ---- Doji at work, a question, a plan ----
 
 function whatIsUp() {
+  if (now.locked) {
+    const input = el("input", { type: "password", placeholder: t("auth.placeholder"), "aria-label": t("auth.placeholder") })
+    const unlock = async () => {
+      const token = input.value.trim()
+      if (!token) return
+      const reply = await call("/v1/auth/session", { token })
+      if (!reply.ok) {
+        tell(false, reply.summary || t("auth.required"))
+        return
+      }
+      input.value = ""
+      now.locked = false
+      drawn.clear()
+      await refresh()
+      arrive()
+      listen()
+    }
+    input.onkeydown = onEnter(unlock)
+    return el("div.card.stack", {},
+      el("h2", {}, t("auth.title")),
+      el("p.quiet", {}, t("auth.help")),
+      el("div.beside", {}, input, button(t("auth.unlock"), unlock, { key: "unlock", look: "main" })))
+  }
   if (now.offline) return el("div.card.failed", {}, t("error.offline"))
   if (now.question) {
     const { id, text, detail, yes } = now.question
@@ -623,13 +663,14 @@ function buildSettings(box) {
 
 function arrive() {
   const here = location.hash.slice(1) in Panel.SECTIONS ? location.hash.slice(1) : "ask"
-  for (const id of Object.keys(Panel.SECTIONS)) byId("section-" + id).hidden = id !== here
+  byId("names").hidden = now.locked
+  for (const id of Object.keys(Panel.SECTIONS)) byId("section-" + id).hidden = now.locked || id !== here
   for (const link of byId("names").children) {
     if (link.hash === "#" + here) link.setAttribute("aria-current", "page")
     else link.removeAttribute("aria-current")
   }
   scrollTo(0, 0)
-  if (here === "settings") {
+  if (!now.locked && here === "settings") {
     checkSetup()
     refreshSettings()   // other apps may be open now
     refreshPlans()
@@ -642,6 +683,10 @@ async function start() {
   byId("names").append(...Object.entries(Panel.SECTIONS).map(([id, key]) => el("a", { href: "#" + id }, t(key))))
   part(() => now, () => {
     document.body.className = now.state === "working" || now.state === "paused" ? now.state : ""
+    byId("names").hidden = now.locked
+    if (now.locked) {
+      for (const id of Object.keys(Panel.SECTIONS)) byId("section-" + id).hidden = true
+    }
     put(byId("now"), whatIsUp)
   })
   buildAsk(byId("section-ask"))
@@ -652,8 +697,10 @@ async function start() {
   await refresh()
   addEventListener("hashchange", arrive)
   arrive()
-  byId("section-ask").querySelector("textarea").focus()
-  listen()
+  if (!now.locked) {
+    byId("section-ask").querySelector("textarea").focus()
+    listen()
+  }
   setInterval(draw, 60000)   // "just now" becomes "1 minute ago"
 }
 

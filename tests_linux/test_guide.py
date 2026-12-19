@@ -221,7 +221,7 @@ class NeverActsTests(Base):
                 ("click", {"window": "notes", "x": 5, "y": 5}), ("type_text", {"text": "hi"}), ("press_key", {"key": "Return"}),
                 ("open_app", {"app": "notes"}), ("close_window", {"window": "notes"}), ("switch_workspace", {"workspace": "2"}),
             ):
-                request = urllib.request.Request(f"{base}/v1/{route}", json.dumps(body).encode(), {"Content-Type": "application/json"})
+                request = urllib.request.Request(f"{base}/v1/{route}", json.dumps(body).encode(), {"Content-Type": "application/json", **self.runtime.auth_headers})
                 with urllib.request.urlopen(request, timeout=5) as reply:
                     self.assertEqual(json.load(reply)["summary"], GUIDE_ONLY, route)
         self.assertEqual(self.keys.did, [])

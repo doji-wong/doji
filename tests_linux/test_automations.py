@@ -623,12 +623,12 @@ class HttpTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _post(self, path: str, body: dict) -> dict:
-        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **self.runtime.auth_headers}, method="POST")
         with urllib.request.urlopen(req, timeout=5) as resp:
             return json.loads(resp.read())
 
     def _get(self, path: str) -> dict:
-        with urllib.request.urlopen(self.base + path, timeout=5) as resp:
+        with urllib.request.urlopen(urllib.request.Request(self.base + path, headers=self.runtime.auth_headers), timeout=5) as resp:
             return json.loads(resp.read())
 
     def test_routes(self) -> None:

@@ -343,13 +343,13 @@ class HttpTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _post(self, path: str, body: dict) -> dict:
-        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **self.runtime.auth_headers}, method="POST")
         with urllib.request.urlopen(req, timeout=5) as resp:
             return json.loads(resp.read())
 
     def test_routes(self) -> None:
         self.desktop.switch_workspace("6")  # a direct API action, outside any run
-        with urllib.request.urlopen(self.base + "/v1/agent/actions", timeout=5) as resp:
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/v1/agent/actions", headers=self.runtime.auth_headers), timeout=5) as resp:
             listed = json.loads(resp.read())
         self.assertEqual(listed["count"], 1)
         gid = listed["groups"][0]["id"]
@@ -357,7 +357,7 @@ class HttpTests(unittest.TestCase):
         self.assertTrue(undone["ok"], undone)
         self.assertEqual(self.desktop.state.workspace, "1")
         self.assertTrue(self._post("/v1/agent/actions/clear", {})["ok"])
-        with urllib.request.urlopen(self.base + "/v1/agent/actions", timeout=5) as resp:
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/v1/agent/actions", headers=self.runtime.auth_headers), timeout=5) as resp:
             self.assertEqual(json.loads(resp.read())["count"], 0)
 
 

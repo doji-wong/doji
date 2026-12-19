@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 APP_NAME = "Doji"
 TEMP_DIRECTORY_NAME = "doji"
@@ -37,6 +39,48 @@ def temp_root() -> Path:
 
 def runtime_manifest_path() -> Path:
     return temp_root() / "runtime-manifest.json"
+
+
+def curl_auth_path() -> Path:
+    """0600 curl config file (`header = "Authorization: Bearer ..."`) so scripts don't put the key on the command line."""
+    return temp_root() / "curl-auth"
+
+
+def api_token_path() -> Path:
+    """0600 file holding the daemon's current local key."""
+    return temp_root() / "api-token"
+
+
+def write_private_file(path: Path, content: str) -> None:
+    """Write a 0600 file atomically inside a 0700 directory so no other local user can read it."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent not in (Path("/tmp"), Path("/var/tmp")):
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+
+
+def read_runtime_manifest(manifest: Path | None = None) -> dict[str, Any]:
+    """Read runtime-manifest.json (baseURL, token, pid), or {} when missing or unreadable."""
+    target = manifest or runtime_manifest_path()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def screenshots_dir() -> Path:

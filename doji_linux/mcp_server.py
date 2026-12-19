@@ -665,6 +665,20 @@ def resolve_base_url() -> str:
     raise RuntimeError(f"Doji daemon baseURL not found (checked DOJI_BASE_URL and {manifest}).")
 
 
+def resolve_api_token() -> str:
+    env_token = os.environ.get("DOJI_API_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    manifest = runtime_manifest_path()
+    if manifest.exists():
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            return str(data.get("token") or "").strip()
+        except (OSError, ValueError):
+            return ""
+    return ""
+
+
 def call_doji_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     path = TOOL_TO_PATH.get(name)
     if not path:
@@ -674,10 +688,13 @@ def call_doji_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[s
     if cursor_id and "cursor" not in payload:
         payload["cursor"] = {"id": cursor_id, "name": APP_NAME}
     base_url = resolve_base_url()
+    headers = {"Content-Type": "application/json"}
+    if token := resolve_api_token():
+        headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
         f"{base_url}{path}",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
