@@ -5,8 +5,8 @@
 <h1 align="center">Doji</h1>
 
 <p align="center">
-  <strong>An open-source desktop AI agent for macOS and Linux.</strong><br />
-  Works alongside you on your real desktop, or points to where to click and lets you do it.
+  <strong>Give Claude Code, Codex, or local LLMs hands on your macOS and Linux desktop.</strong><br />
+  Local-first computer use with instant human takeover, 7-day file undo, a "show me how" pointer, and an MCP server you can fork or plug into any project.
 </p>
 
 <p align="center">
