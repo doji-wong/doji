@@ -233,6 +233,92 @@ exit 0
         self.assertFalse(other.status()["ready"])
         self.assertFalse(other.speak("Done.", engine="system"))
 
+    def test_piper_neural_voice_takes_priority_over_system_say_on_mac(self) -> None:
+        py = self.dir / "venv" / "bin" / "python3"
+        py.parent.mkdir(parents=True)
+        py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        py.chmod(0o755)
+        (self.dir / "venv" / "lib" / "python3.12" / "site-packages" / "piper").mkdir(parents=True)
+        model = self.dir / "voices" / "piper" / "en_US-lessac-medium.onnx"
+        model.parent.mkdir(parents=True)
+        model.write_bytes(b"fake-onnx")
+        with patch.object(tts, "IS_MAC", True), patch.object(
+            tts.shutil, "which", side_effect=lambda name: "/usr/bin/afplay" if name == "afplay" else None
+        ):
+            status = self.speech.status()
+        self.assertTrue(status["ready"])
+        self.assertEqual(status["activeEngine"], "piper")
+        self.assertEqual(status["audioPlayer"], "afplay")
+        self.assertTrue(status["system"])
+        self.assertEqual(status["piperVoices"], ["en_US-lessac-medium"])
+
+    def test_setup_tts_script_discovers_macos_python_312_and_skips_39(self) -> None:
+        import shutil
+        import subprocess
+
+        src_script = Path(__file__).resolve().parents[1] / "script" / "setup_tts.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            script = tmp_path / "app" / "core" / "script" / "setup_tts.sh"
+            script.parent.mkdir(parents=True)
+            shutil.copy2(src_script, script)
+
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            old_py = bin_dir / "python3"
+            old_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            old_py.chmod(0o755)
+
+            bundled_py = tmp_path / "app" / "python" / "bin" / "python3"
+            bundled_py.parent.mkdir(parents=True)
+            bundled_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            bundled_py.chmod(0o755)
+
+            xdg_data = tmp_path / "share"
+            cached_py = xdg_data / "doji" / "install" / "python" / "bin" / "python3"
+            cached_py.parent.mkdir(parents=True)
+            cached_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            cached_py.chmod(0o755)
+
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "XDG_DATA_HOME": str(xdg_data),
+            }
+            res_bundled = subprocess.run(
+                ["/bin/bash", "-c", f'source "{script}" && pick_python'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res_bundled.returncode, 0, res_bundled.stderr)
+            self.assertEqual(res_bundled.stdout.strip(), str(bundled_py))
+
+            bundled_py.unlink()
+            res = subprocess.run(
+                ["/bin/bash", "-c", f'source "{script}" && pick_python'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), str(cached_py))
+
+            cached_py.unlink()
+            res_old = subprocess.run(
+                ["/bin/bash", "-c", f'source "{script}" && PATH="{bin_dir}" pick_python'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertNotEqual(res_old.returncode, 0)
+
 
 class SoundTests(Base):
     def test_the_app_plays_them(self) -> None:
