@@ -695,6 +695,8 @@ class LinuxInputBackend:
         hold_before_ms: int = 60,
         hold_after_ms: int = 40,
         on_step: Callable[[float, float], None] | None = None,
+        on_drag_start: Callable[[float, float], None] | None = None,
+        on_drag_step: Callable[[float, float], None] | None = None,
     ) -> tuple[bool, str, str]:
         """Real press-hold-glide-release pointer drag from (from_x, from_y) to (to_x, to_y)."""
         if mouse_button not in MOUSE_DOWN_CODES:
@@ -710,15 +712,19 @@ class LinuxInputBackend:
         pressed, how, press_err = self._button(mouse_button, "down", env)
         if not pressed:
             return False, f"{how}_drag_failed", f"Could not press the mouse button: {press_err}"
+        if on_drag_start is not None:
+            on_drag_start(from_x, from_y)
 
         drag_ok = True
         drag_err = ""
+        step_cb = on_drag_step or on_step
         try:
             if hold_before_ms > 0:
                 self._sleep(hold_before_ms / 1000.0)
             dur = max(80, min(3000, int(duration_ms)))
             steps = max(14, min(40, int(round(dur / 14.0))))
-            step_sleep = (dur / 1000.0) / steps
+            dur_s = dur / 1000.0
+            t0 = time.monotonic()
             for i in range(1, steps + 1):
                 t = self._cubic_ease_in_out(i / steps)
                 px = float(from_x) + (float(to_x) - float(from_x)) * t
@@ -728,10 +734,12 @@ class LinuxInputBackend:
                     drag_ok = False
                     drag_err = err_step
                     break
-                if on_step is not None:
-                    on_step(px, py)
-                if i < steps and step_sleep > 0:
-                    self._sleep(step_sleep)
+                if step_cb is not None:
+                    step_cb(px, py)
+                if i < steps and dur_s > 0:
+                    rem = (t0 + (i / steps) * dur_s) - time.monotonic()
+                    if rem > 0.001:
+                        self._sleep(rem)
             if drag_ok and hold_after_ms > 0:
                 self._sleep(hold_after_ms / 1000.0)
         finally:
@@ -754,6 +762,7 @@ class LinuxInputBackend:
         mouse_button: str = "left",
         *,
         on_step: Callable[[float, float], None] | None = None,
+        on_press: Callable[[float, float], None] | None = None,
     ) -> tuple[bool, str, str]:
         if mouse_button not in MOUSE_CLICK_CODES:
             return False, "unsupported_button", f"Unsupported mouse button '{mouse_button}'."
@@ -767,6 +776,8 @@ class LinuxInputBackend:
                 "pointer_move_failed",
                 f"Could not move the pointer: {move_err}",
             )
+        if on_press is not None:
+            on_press(x, y)
         self._sleep(0.035 if self.is_end_user_mode() else 0.02)
         repeat = max(1, min(3, int(click_count)))
         ok, how, err = self._button(mouse_button, "click", env, repeat=repeat)

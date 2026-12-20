@@ -33,6 +33,7 @@ SAME_ENOUGH = 4.0  # average difference per pixel, of 255
 # How long the screen gets to change after the last step of a group, in seconds.
 SETTLE: dict[str, float] = {
     "open_app": 0.5, "open_url": 1.0, "click": 0.25, "double_click": 0.35, "right_click": 0.22, "drag": 0.2,
+    "drag_window": 0.25,
     "scroll": 0.15, "type": 0.1, "key": 0.25, "focus": 0.18, "close_window": 0.35, "workspace": 0.3,
     "send_to_workspace": 0.3, "fullscreen": 0.3, "move": 0.12, "volume": 0.0, "media": 0.15, "wait": 0.0, "look": 0.0, "point": 0.1,
     "your_turn": 0.0,
@@ -41,7 +42,7 @@ SUBMIT_SETTLE = 0.5
 # Brief pause between two steps inside one batched `act` call so focus, selection, and clipboard commit cleanly.
 # Never applied after the last step (which uses SETTLE) or on single-step calls.
 INTER_STEP_SETTLE: dict[str, float] = {
-    "click": 0.05, "double_click": 0.06, "right_click": 0.08, "drag": 0.05,
+    "click": 0.05, "double_click": 0.06, "right_click": 0.08, "drag": 0.05, "drag_window": 0.08,
     "focus": 0.10, "open_app": 0.25, "open_url": 0.45, "workspace": 0.15,
     "key": 0.04, "type": 0.03,
 }
@@ -95,7 +96,7 @@ ACT_TOOL: dict[str, Any] = {
                         "url": {"type": "string", "description": "open_url: the address; opens a new browser tab"},
                         "browser": {"type": "string", "description": "open_url: browser name if a specific one was asked for"},
                         "new_tab": {"type": "boolean", "description": "open_url: default true; false to use the current tab"},
-                        "window": {"type": "string", "description": "focus, close_window, send_to_workspace, fullscreen: a handle such as w2"},
+                        "window": {"type": "string", "description": "focus, close_window, send_to_workspace, fullscreen, drag_window: a handle such as w2"},
                         "workspace": {"type": "string", "description": "workspace: the one to go to. send_to_workspace: where the window goes"},
                         "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
                         "amount": {"type": "integer", "description": "scroll: wheel notches (5 is about half a page, 10 is about a full page); volume: percent"},
@@ -451,6 +452,11 @@ class ScreenHands:
             tx, ty = self._point(step, "to_x", "to_y")
             return "pointer_drag", {"fromX": round(x), "fromY": round(y), "toX": round(tx), "toY": round(ty)}, "Dragging", lambda: d.pointer_drag(
                 "", from_x=x, from_y=y, to_x=tx, to_y=ty, cursor=cur)
+        if kind == "drag_window":
+            window = self._window(step)
+            tx, ty = self._point(step, "to_x", "to_y")
+            return "drag", {"window": self._app_of(window), "toX": round(tx), "toY": round(ty)}, "Dragging a window", lambda: d.drag_window(
+                window, tx, ty, cursor=cur)
         if kind == "scroll":
             if self.view is None:
                 raise StepFailed("there is no picture to measure on; use look first")

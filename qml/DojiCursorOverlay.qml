@@ -88,9 +88,23 @@ Variants {
       y: win.handY
       opacity: win.handHere ? 1 : 0
       Behavior on opacity { NumberAnimation { duration: win.handHere ? 0 : overlay.look.leave } }
-      // Glides between two places, and appears right where it is needed the first time.
-      Behavior on x { enabled: hand.opacity === 1; NumberAnimation { duration: overlay.look.arrive; easing.type: Easing.OutCubic } }
-      Behavior on y { enabled: hand.opacity === 1; NumberAnimation { duration: overlay.look.arrive; easing.type: Easing.OutCubic } }
+      // Locks 1:1 to the real pointer during live glide/drag streams; eases only discrete jumps.
+      Behavior on x { enabled: hand.opacity === 1 && (!overlay.service || !overlay.service.cursorStepping); NumberAnimation { duration: overlay.look.arrive; easing.type: Easing.OutCubic } }
+      Behavior on y { enabled: hand.opacity === 1 && (!overlay.service || !overlay.service.cursorStepping); NumberAnimation { duration: overlay.look.arrive; easing.type: Easing.OutCubic } }
+
+      // Active drag grip halo while holding the button to highlight text or carry a window.
+      Rectangle {
+        id: dragGrip
+        anchors.centerIn: parent
+        width: 26
+        height: 26
+        radius: width / 2
+        color: "transparent"
+        border.width: 2
+        border.color: overlay.look.blue
+        opacity: (!!overlay.service && overlay.service.cursorDragging && win.handHere) ? 0.85 : 0
+        Behavior on opacity { NumberAnimation { duration: overlay.look.arrive; easing.type: Easing.OutCubic } }
+      }
 
       // A click: one ring that opens and is gone.
       Rectangle {

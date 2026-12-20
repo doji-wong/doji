@@ -85,7 +85,9 @@ Work through the live desktop like a real human user:
    `toggle_fullscreen`, `close_window`, `set_window_frame`, `volume_control`,
    `music_control`, `omarchy_action`.
 4. Avoid `set_value` or hidden shell workarounds when visibly clicking and typing
-   in the UI achieves the goal.
+   in the UI achieves the goal. When highlighting or taking notes from an article,
+   visibly `pointer_drag` across the key text on screen before copying it; when
+   moving a window, call `drag` so the blue cursor visibly carries the titlebar.
 
 <!-- interaction:fast -->
 ## Pick the highest-level tool (Fast Mode)

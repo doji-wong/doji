@@ -126,7 +126,7 @@ class CursorHub:
                 session["glyph"] = str(fields["glyph"])
             if "label" in fields:
                 session["statusLabel"] = str(fields["label"] or "")
-            if event_type in ("begin_run", "move_to", "highlight", "click", "type", "scroll", "keycap", "drag", "thinking"):
+            if event_type in ("begin_run", "move_to", "pointer_step", "highlight", "click", "type", "scroll", "keycap", "drag", "thinking"):
                 session["visible"] = True
             if event_type == "begin_run":
                 session["activeRuns"] = int(session.get("activeRuns", 0)) + 1
@@ -216,6 +216,10 @@ class CursorHub:
         self.emit("move_to", cursor_id=cursor_id, **payload)
         if play_sound:
             self._sound_player.play("move")
+
+    def pointer_step(self, cursor_id: str, x: float, y: float, *, dragging: bool = False) -> None:
+        """High-frequency silent pointer position update so the blue overlay locks 1:1 to the real mouse."""
+        self.emit("pointer_step", cursor_id=cursor_id, x=float(x), y=float(y), dragging=bool(dragging))
 
     def click(self, cursor_id: str, x: float, y: float, click_count: int = 1) -> None:
         self.emit("click", cursor_id=cursor_id, x=float(x), y=float(y), glyph="arrow", clickCount=click_count)
