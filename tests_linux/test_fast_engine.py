@@ -137,6 +137,45 @@ class ScreenHandsTests(Base):
         self.assertEqual(self.desktop.done, [("type_text", {"args": ("", "hello"), "submit": True})])
         self.assertEqual(self.recorded[-1]["args"], {"window": "", "text": "hello", "submit": True})
 
+    def test_batched_copy_focus_paste_pauses_between_steps_but_single_step_has_no_extra_sleep(self) -> None:
+        from doji_linux.agent.screen_hands import SETTLE
+
+        sleeps: list[float] = []
+        hands = ScreenHands(self.desktop, "cursor", record=self.recorded.append, sleep=sleeps.append)  # type: ignore[arg-type]
+        hands.look()
+
+        # Single-step act: only the final settle sleep, zero inter-step overhead.
+        hands.act([CLICK])
+        self.assertEqual(sleeps, [SETTLE["click"]])
+
+        # Multi-step batch: brief inter-step settles between drag -> copy -> focus -> paste, plus final settle.
+        sleeps.clear()
+        self.desktop.done.clear()
+        seen = hands.act([
+            {"do": "drag", "x": 10, "y": 20, "to_x": 120, "to_y": 20},
+            {"do": "key", "key": "ctrl+c"},
+            {"do": "focus", "window": "w2"},
+            {"do": "key", "key": "ctrl+v"},
+        ])
+        self.assertNotIn("FAILED", seen.text)
+        self.assertEqual([name for name, _ in self.desktop.done], ["pointer_drag", "press_key", "highlight_window", "press_key"])
+        self.assertEqual(len(sleeps), 4)
+        self.assertTrue(all(0.03 <= s <= 0.15 for s in sleeps[:-1]), sleeps)
+        self.assertEqual(sleeps[-1], SETTLE["key"])
+
+    def test_open_url_passes_browser_and_new_tab_flags(self) -> None:
+        self.hands.look()
+        seen = self.hands.act([{"do": "open_url", "url": "https://docs.python.org", "browser": "safari", "new_tab": False}])
+        self.assertNotIn("FAILED", seen.text)
+        self.assertEqual(
+            self.desktop.done[-1],
+            ("open_url", {"args": ("https://docs.python.org",), "browser": "safari", "new_tab": False}),
+        )
+        self.assertEqual(
+            self.recorded[-1]["args"],
+            {"url": "https://docs.python.org", "browser": "safari", "newTab": False},
+        )
+
 
 class Answers:
     """Stands in for the guard: says what the user would."""
