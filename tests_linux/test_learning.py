@@ -94,6 +94,46 @@ class LearningTests(unittest.TestCase):
         self.assertIsNone(self.learn("close the spotify window", {**step("close_window", window="spotify"), "asked": True}))
         self.assertIsNotNone(self.learn("close the spotify window", step("close_window", window="spotify")))
 
+    def test_transient_wait_does_not_block_learning_but_bare_wait_is_not_learned(self) -> None:
+        skill = self.learn(
+            "open spotify and play music",
+            step("open_app", app="Spotify"),
+            step("wait", seconds=1.0),
+            step("music_control", action="play"),
+        )
+        self.assertIsNotNone(skill)
+        assert skill is not None
+        self.assertEqual(
+            skill.actions,
+            [{"tool": "open_app", "args": {"app": "Spotify"}}, {"tool": "music_control", "args": {"action": "play"}}],
+        )
+        self.assertIsNotNone(self.memory.match("open spotify and play music"))
+        self.assertIsNone(self.learn("wait 3 seconds", step("wait", seconds=3.0)))
+
+    def test_multi_clause_back_reference_pronoun_is_learned_when_app_is_named(self) -> None:
+        skill = self.learn(
+            "open calendar and maximize it",
+            step("open_app", app="Calendar"),
+            step("toggle_fullscreen", window="Calendar"),
+        )
+        self.assertIsNotNone(skill)
+        assert skill is not None
+        matched = self.memory.match("open calendar and maximize it")
+        self.assertIsNotNone(matched)
+        # Generalized template also replays for another app with zero LLM calls.
+        tpl = self.memory.match("open slack and maximize it")
+        self.assertIsNotNone(tpl)
+        assert tpl is not None
+        self.assertEqual(
+            tpl.actions,
+            [{"tool": "open_app", "args": {"app": "slack"}}, {"tool": "toggle_fullscreen", "args": {"window": "slack"}}],
+        )
+        # Bare pronoun prompts without an explicit app name stay blocked.
+        self.assertIsNone(self.learn("open it", step("open_app", app="Calendar")))
+        self.assertIsNone(self.learn("open it and maximize it", step("open_app", app="Calendar"), step("toggle_fullscreen", window="Calendar")))
+        self.assertIsNone(self.learn("maximize it", step("toggle_fullscreen", window="Calendar")))
+        self.assertIsNone(self.learn("close it", step("close_window", window="Calendar")))
+
 
 class OlderSkillsTests(unittest.TestCase):
     """Skills from before these rules stay in the list, but only run when the user wants them to."""

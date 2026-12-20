@@ -64,9 +64,9 @@ LEARNABLE_TOOLS: frozenset[str] = REPLAYABLE_TOOLS - {
     "press_key", "type_text", "clear_and_type", "find_in_app", "type_in_terminal", "scroll", "set_clipboard",
 }
 
-# Observation tools are stripped when distilling a replayable recipe.
+# Observation tools and transient waits are stripped when distilling a replayable recipe.
 OBSERVATION_TOOLS: frozenset[str] = frozenset(
-    {"observe_desktop", "get_window_state", "list_apps", "list_windows", "screenshot_screen", "get_clipboard"}
+    {"observe_desktop", "get_window_state", "list_apps", "list_windows", "screenshot_screen", "get_clipboard", "wait"}
 )
 
 MAX_LEARNED_SKILLS = 120
@@ -629,8 +629,6 @@ class SkillMemory:
         key = normalize_skill_prompt(prompt)
         if not key or len(key) > 160:
             return None
-        if _CONTEXT_PRONOUN_RE.search(key) and len(key.split()) <= 5:
-            return None
         actions = extract_replayable_actions(steps)
         if not actions:
             return None
@@ -638,8 +636,15 @@ class SkillMemory:
         if not right_every_time(key, actions) or _told_something(summary or "", prompt, actions):
             return None
 
-        # Guard 2: Don't cache half-finished multi-clause tasks that only did 1 generic open_app/open_url.
         clauses = action_clauses(prompt)
+        # Reject short pronoun-only commands ("open it", "close that"), while allowing multi-clause
+        # internal back-references ("open calendar and maximize it") where every app target is named.
+        if _CONTEXT_PRONOUN_RE.search(key) and len(key.split()) <= 5:
+            targets = [t for a in actions for k in ("app", "window") if (t := str((a.get("args") or {}).get(k) or ""))]
+            if len(clauses) < 2 or not targets or not all(names_app(key, t) for t in targets):
+                return None
+
+        # Guard 2: Don't cache half-finished multi-clause tasks that only did 1 generic open_app/open_url.
         if len(clauses) >= 2 and len(actions) == 1 and actions[0]["tool"] in _SETUP_ONLY_TOOLS:
             return None
 
