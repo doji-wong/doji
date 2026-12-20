@@ -692,6 +692,36 @@ class TestRepetitiveSpeedups(unittest.TestCase):
         self.assertIsNone(parse_single_command("open youtube and play my favorite music"))
         self.assertIsNone(parse_single_command("hi"))
 
+    def test_hyprland_open_or_activate_detects_new_window_with_different_class(self) -> None:
+        from doji_linux.linux.hyprland import DesktopEntry, HyprlandBackend
+
+        backend = HyprlandBackend()
+        calls = {"n": 0}
+        existing = [{"windowID": "hypr:t3:1:0x1", "bundleID": "t3", "title": "T3"}]
+        after = existing + [{"windowID": "hypr:com.mitchellh.ghostty:1:0x2", "bundleID": "com.mitchellh.ghostty", "title": "Terminal"}]
+
+        def fake_list_windows(app_query: str = ""):
+            if app_query:
+                return {"windows": []}
+            calls["n"] += 1
+            # First call is before_ids; second call (first poll) sees the newly mapped window.
+            return {"windows": existing if calls["n"] == 1 else after}
+
+        with patch.object(backend, "list_windows", side_effect=fake_list_windows), \
+             patch.object(backend, "_find_desktop_entry", return_value=DesktopEntry("xdg-terminal-exec.desktop", "Terminal", "xdg-terminal-exec", "", "/usr/share/applications/xdg-terminal-exec.desktop")), \
+             patch.object(backend, "launch_command") as mock_launch, \
+             patch.object(backend, "focus_window") as mock_focus, \
+             patch("doji_linux.linux.hyprland.time.sleep") as mock_sleep:
+            res = backend.open_or_activate("terminal")
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["launched"])
+        self.assertTrue(res["activated"])
+        self.assertEqual(res["bundleID"], "com.mitchellh.ghostty")
+        self.assertEqual(mock_sleep.call_count, 1)
+        mock_launch.assert_called_once()
+        mock_focus.assert_called_once_with("hypr:com.mitchellh.ghostty:1:0x2")
+
 
 if __name__ == "__main__":
     unittest.main()

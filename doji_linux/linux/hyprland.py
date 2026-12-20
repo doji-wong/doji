@@ -805,6 +805,7 @@ class HyprlandBackend:
             }
 
         # 2. Check .desktop entries
+        before_ids = {w["windowID"] for w in self.list_windows()["windows"]}
         entry = self._find_desktop_entry(trimmed)
         launched = False
         app_name = trimmed
@@ -833,12 +834,18 @@ class HyprlandBackend:
             else:
                 raise ValueError(f"No running window or installed Linux application matched '{trimmed}'.")
 
-        # Wait briefly for window to appear
+        # Wait briefly for the launched window to appear. Check both bundle_id match and any newly
+        # mapped window ID so apps whose Wayland class differs from their .desktop ID don't stall.
         windows: list[dict[str, Any]] = []
-        for _ in range(12):
-            time.sleep(0.15)
+        for _ in range(25):
+            time.sleep(0.06)
+            self._invalidate_window_cache()
             windows = self.list_windows(bundle_id or trimmed)["windows"]
             if windows:
+                break
+            new_windows = [w for w in self.list_windows()["windows"] if w["windowID"] not in before_ids]
+            if new_windows:
+                windows = new_windows
                 break
 
         activated = False
