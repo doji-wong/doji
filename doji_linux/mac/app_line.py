@@ -34,6 +34,7 @@ class AppLine:
         # microphone hears, with the number of the recording. on_sound must not wait for anything.
         self.on_hands: Callable[[str], None] | None = None
         self.on_sound: Callable[[int, bytes], None] | None = None
+        self.on_system_sound: Callable[[int, bytes], None] | None = None
         self._hands: queue.SimpleQueue[str | None] = queue.SimpleQueue()
         if end is not None:
             threading.Thread(target=self._read, args=(end,), name="doji-app-line", daemon=True).start()
@@ -110,6 +111,11 @@ class AppLine:
             if self.on_sound is not None:
                 with contextlib.suppress(binascii.Error, ValueError, TypeError):
                     self.on_sound(int(said.get("of")), base64.b64decode(said.get("pcm")))
+            return
+        if said.get("event") == "systemSound":
+            if self.on_system_sound is not None:
+                with contextlib.suppress(binascii.Error, ValueError, TypeError):
+                    self.on_system_sound(int(said.get("of")), base64.b64decode(said.get("pcm")))
             return
         with self._lock:
             answer = self._waiting.pop(said.get("id"), None)

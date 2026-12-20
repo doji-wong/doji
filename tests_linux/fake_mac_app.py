@@ -57,6 +57,11 @@ class FakeMacApp:
         number = self.did("listen")[-1]["of"] if recording is None else recording
         self._end.sendall(json.dumps({"event": "sound", "of": number, "pcm": base64.b64encode(sound).decode()}).encode() + b"\n")
 
+    def hear_system(self, sound: bytes, recording: int | None = None) -> None:
+        """ScreenCaptureKit captured this system/app audio chunk."""
+        number = self.did("watchAudio")[-1]["of"] if recording is None else recording
+        self._end.sendall(json.dumps({"event": "systemSound", "of": number, "pcm": base64.b64encode(sound).decode()}).encode() + b"\n")
+
     def did(self, what: str) -> list[dict[str, Any]]:
         return [d for d in self.done if d["do"] == what]
 
@@ -106,6 +111,8 @@ class FakeMacApp:
                 {"number": n, "class": w["class"], "title": w["title"], "shown": w["visible"]} for n, w in zip(numbers, self.windows)]}
         if what == "listen":
             return {"error": self.no_microphone} if self.no_microphone else {"ok": True}
+        if what == "watchAudio":
+            return {"ok": True} if self.allowed.get("pictures", True) else {"error": "No pictures yet."}
         if what in ("watch", "copy", "keepClipboard", "returnClipboard"):
             return {"ok": True}
         if not self.allowed["control"]:

@@ -165,9 +165,20 @@ class DojiRuntime:
         self.speech_input.connect(
             self._voice_event, languages=lambda: self.settings_store.get().voiceLanguages, before=self.speech_output.stop
         )
+        mac_audio_factory = None
+        if IS_MAC and app is not None:
+            from .mac.audio import MacSystemAudio
+
+            def _open_mac_audio(win: dict[str, Any] | None = None) -> MacSystemAudio:
+                pid = int((win or {}).get("pid") or 0) or None
+                return MacSystemAudio(app, pid=pid)
+
+            mac_audio_factory = _open_mac_audio
+
         self.watcher = CourseWatcher(
             desktop=self.desktop,
             transcribe=self.speech_input.transcribe_pcm if self.speech_input.installed() else None,
+            audio_stream_factory=mac_audio_factory,
             synthesize=self._synthesize_watch_notes if watch_input else None,
             emit=self.cursor_hub.emit,
         )
@@ -575,6 +586,11 @@ class DojiRuntime:
                         runtime.speech_output.stop()
                         self._send_json({"contractVersion": CONTRACT_VERSION, "ok": True, "summary": "Stopped voice output."})
                         return
+                    if path == "/v1/watch/status":
+                        opts = body if isinstance(body, dict) else {}
+                        max_chars = int(opts.get("maxChars") or 4000)
+                        self._send_json({**runtime.watcher.status(), "liveContext": runtime.watcher.live_context(max_chars=max_chars)})
+                        return
                     if path == "/v1/watch/start":
                         opts = body if isinstance(body, dict) else {}
                         self._send_json(
@@ -582,6 +598,7 @@ class DojiRuntime:
                                 window=str(opts.get("window") or "") or None,
                                 output_path=str(opts.get("outputPath") or "") or None,
                                 title=str(opts.get("title") or "") or None,
+                                slides_only=bool(opts.get("slidesOnly", False)),
                             )
                         )
                         return

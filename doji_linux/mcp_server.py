@@ -505,6 +505,34 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["text"],
         },
     },
+    {
+        "name": "watch_start",
+        "description": "Start watching the active or named window/course, capturing changed slides (with local OCR) and local Whisper desktop audio into a Markdown notes file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "window": {"type": "string", "description": "Optional window ID, app name, or title."},
+                "outputPath": {"type": "string", "description": "Optional Markdown output path (default: ~/Notes/<date>-<title>.md)."},
+                "title": {"type": "string", "description": "Optional course/session title."},
+                "slidesOnly": {"type": "boolean", "default": False, "description": "Skip audio transcription for low-power mode."},
+            },
+        },
+    },
+    {
+        "name": "watch_status",
+        "description": "Read the active course watch status, notes file path, slide/transcript counts, and live rolling transcript + slide OCR context.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "maxChars": {"type": "integer", "default": 4000, "description": "Maximum characters of live transcript + slide OCR context to return."},
+            },
+        },
+    },
+    {
+        "name": "watch_stop",
+        "description": "Stop watching, flush the final audio chunk, and synthesize structured Markdown course notes.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 TOOL_TO_PATH: dict[str, str] = {
@@ -549,6 +577,9 @@ TOOL_TO_PATH: dict[str, str] = {
     "volume_control": "/v1/volume_control",
     "screenshot_screen": "/v1/screenshot_screen",
     "omarchy_action": "/v1/omarchy_action",
+    "watch_start": "/v1/watch/start",
+    "watch_status": "/v1/watch/status",
+    "watch_stop": "/v1/watch/stop",
 }
 
 # These need Omarchy, or workspaces, which macOS lets no app touch.

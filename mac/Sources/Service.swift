@@ -79,6 +79,7 @@ import AppKit
 
     private func launch() {
         desk.microphone.forget()
+        desk.systemAudio.forget()
         let new = Process(), said = Pipe(), line = Line(desk.act)
         new.executableURL = core.python
         new.arguments = ["-m", "doji_linux"]
@@ -132,7 +133,10 @@ import AppKit
         line = nil
         desk.hands.letGo()
         desk.hands.watch(false)
-        DispatchQueue.global().async { [desk] in desk.microphone.forget() }
+        DispatchQueue.global().async { [desk] in
+            desk.microphone.forget()
+            desk.systemAudio.forget()
+        }
         overlay.hideHand()
         overlay.hideOutline()
         stopPointing()

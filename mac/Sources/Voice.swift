@@ -1,6 +1,8 @@
 import AppKit
 import AudioToolbox
 import AVFoundation
+import CoreMedia
+import ScreenCaptureKit
 
 /// The microphone, open only while the user talks to Doji. What it hears goes straight to the core and is kept nowhere.
 /// (doji_linux/mac/microphone.py is the other end.)
@@ -66,6 +68,121 @@ final class Microphone: @unchecked Sendable {
     func forget() {
         stop(.max)
         lock.lock(); (number, ended) = (0, 0); lock.unlock()
+    }
+}
+
+/// System or per-app desktop audio on macOS 14+ via ScreenCaptureKit, for CourseWatcher (doji_linux/mac/audio.py).
+/// Streams 16 kHz mono signed 16-bit PCM over AppLine without needing BlackHole or any virtual audio driver.
+final class SystemAudio: NSObject, SCStreamOutput, @unchecked Sendable {
+    var heard: (Int, Data) -> Void = { _, _ in }
+    private let queue = DispatchQueue(label: "doji.sysaudio", qos: .userInitiated)
+    private let lock = NSLock()
+    private var stream: SCStream?
+    private var number = 0, ended = 0
+
+    func start(_ wanted: Int, pid: pid_t = 0) throws {
+        guard Allowed.pictures else { throw No("Screen Recording permission is required to capture system audio.") }
+        stop(wanted - 1)
+        if over(wanted) { return }
+
+        final class Box: @unchecked Sendable { var content: SCShareableContent?; var error: Error? }
+        let done = DispatchSemaphore(value: 0), box = Box()
+        Task.detached {
+            do { box.content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) }
+            catch { box.error = error }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 3.0) == .success else { throw No("Timed out opening ScreenCaptureKit audio.") }
+        if let err = box.error { throw err }
+        guard let content = box.content, let display = content.displays.first else { throw No("No display available for system audio capture.") }
+
+        let filter: SCContentFilter
+        if pid > 0, let app = content.applications.first(where: { $0.processID == pid }) {
+            filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        } else {
+            let ownPid = ProcessInfo.processInfo.processIdentifier
+            let own = content.applications.filter { $0.processID == ownPid }
+            filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+        }
+
+        let cfg = SCStreamConfiguration()
+        cfg.capturesAudio = true
+        cfg.sampleRate = 16000
+        cfg.channelCount = 1
+        cfg.excludesCurrentProcessAudio = true
+        cfg.width = 2
+        cfg.height = 2
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+
+        let made = SCStream(filter: filter, configuration: cfg, delegate: nil)
+        try made.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+
+        final class StartBox: @unchecked Sendable { var error: Error? }
+        let startDone = DispatchSemaphore(value: 0), startBox = StartBox()
+        made.startCapture { err in startBox.error = err; startDone.signal() }
+        guard startDone.wait(timeout: .now() + 3.0) == .success else { throw No("Timed out starting system audio capture.") }
+        if let err = startBox.error { throw err }
+
+        lock.lock()
+        let late = wanted <= ended
+        if !late { (stream, number) = (made, wanted) }
+        lock.unlock()
+        if late { made.stopCapture { _ in } }
+    }
+
+    func stop(_ upTo: Int) {
+        lock.lock()
+        ended = max(ended, upTo)
+        let old = number <= upTo ? stream : nil
+        if old != nil { stream = nil }
+        lock.unlock()
+        old?.stopCapture { _ in }
+    }
+
+    func forget() {
+        stop(.max)
+        lock.lock(); (number, ended) = (0, 0); lock.unlock()
+    }
+
+    private func over(_ wanted: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return wanted <= ended }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio, sampleBuffer.isValid else { return }
+        lock.lock()
+        let activeNumber = (self.stream === stream) ? self.number : 0
+        lock.unlock()
+        guard activeNumber > 0 else { return }
+        guard let desc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee else { return }
+        var blockBuffer: CMBlockBuffer?
+        var abl = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: 0, mData: nil))
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: &abl,
+            bufferListSize: MemoryLayout<AudioBufferList>.size,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &blockBuffer
+        )
+        guard status == noErr, let rawPtr = abl.mBuffers.mData, abl.mBuffers.mDataByteSize > 0 else { return }
+        let byteCount = Int(abl.mBuffers.mDataByteSize)
+        if (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && asbd.mBitsPerChannel == 32 {
+            let count = byteCount / MemoryLayout<Float>.size
+            let floats = rawPtr.bindMemory(to: Float.self, capacity: count)
+            var pcm = [Int16](repeating: 0, count: count)
+            for i in 0..<count {
+                let f = floats[i]
+                guard f.isFinite else { continue }
+                let clamped = max(-1.0, min(1.0, f))
+                pcm[i] = Int16((clamped * 32767.0).rounded())
+            }
+            let out = pcm.withUnsafeBytes { Data($0) }
+            if !out.isEmpty { heard(activeNumber, out) }
+        } else if asbd.mBitsPerChannel == 16 {
+            heard(activeNumber, Data(bytes: rawPtr, count: byteCount))
+        }
     }
 }
 

@@ -90,6 +90,7 @@ _WATCH_START_RE = re.compile(
     r"(?i)^(?:(?:hey|hi|hello|ok|okay)[\s,]+)?(?:doji[\s,]+)?(?:please\s+)?(?:can\s+you\s+|could\s+you\s+|help\s+me\s+)?"
     r"(?:(?:start\s+)?watch(?:ing)?(?:\s+(?:this|my|the))?(?:\s+(?:screen|course|video|lecture|lesson|window))?(?:\s+and\s+tak(?:e|ing)\s+notes)?|"
     r"(?:start\s+)?tak(?:e|ing)\s+notes(?:\s+(?:on|of|for)\s+(?:this|my|the)\s+(?:course|video|lecture|lesson|screen|window)(?:\s+i(?:'m|\s+am)\s+watching)?)?)"
+    r"(?:\s+(?P<silent>silently|slides\s+only|without\s+audio))?"
     r"(?:\s+(?:and\s+)?(?:save(?:\s+(?:it|them|notes))?\s+)?(?:to|in|at)\s+(?P<path>[^\s,;]+))?[.!?]*$"
 )
 
@@ -104,11 +105,18 @@ def parse_watch_command(prompt: str) -> tuple[str, dict[str, Any]] | None:
     if _WATCH_STATUS_RE.match(text):
         return ("status", {})
     low = text.lower()
-    if ("note" in low or "watch" in low) and any(k in low for k in ("take notes", "taking notes", "start watching", "watch this", "watch my screen")):
+    if ("note" in low or "watch" in low) and any(
+        k in low for k in ("take notes", "taking notes", "start watching", "watch this", "watch my screen", "slides only")
+    ):
         m = _WATCH_START_RE.match(text)
         if m:
+            args: dict[str, Any] = {}
             path = (m.group("path") or "").strip().strip("\"'")
-            return ("start", {"outputPath": path} if path else {})
+            if path:
+                args["outputPath"] = path
+            if m.group("silent"):
+                args["slidesOnly"] = True
+            return ("start", args)
     return None
 
 
@@ -134,7 +142,13 @@ class AgentRouteService:
         self.gate = desktop.gate if isinstance(getattr(desktop, "gate", None), RunGate) else RunGate()
         self._settings = settings_store
         self._heuristic = HeuristicAgentPlanner(desktop)
-        self._coding = CodingAgentPlanner(desktop, base_url_provider, fast_engine=fast_engine, files=files)
+        self._coding = CodingAgentPlanner(
+            desktop,
+            base_url_provider,
+            fast_engine=fast_engine,
+            files=files,
+            watch_context_provider=lambda: (self.watcher.live_context() if self.watcher is not None else ""),
+        )
         self._coding.reads_plans = reads_plans
         self._skills = skill_memory or SkillMemory()
         self._speech = speech_output or SpeechOutput()
@@ -924,7 +938,11 @@ class AgentRouteService:
         if attended and self.watcher is not None and (watch_cmd := parse_watch_command(prompt)) is not None:
             action, args = watch_cmd
             if action == "start":
-                res = self.watcher.start(window=payload.get("selectedWindow"), output_path=args.get("outputPath"))
+                res = self.watcher.start(
+                    window=payload.get("selectedWindow"),
+                    output_path=args.get("outputPath"),
+                    slides_only=bool(args.get("slidesOnly", False)),
+                )
             elif action == "stop":
                 res = self.watcher.stop()
             else:

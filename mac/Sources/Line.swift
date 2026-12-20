@@ -100,7 +100,7 @@ enum Notices {
 
 /// What the core may ask for.
 final class Desk: @unchecked Sendable {
-    let windows = WindowList(), pictures = Camera(), hands = Hands(), chimes = Chimes(), elements: Elements, microphone: Microphone
+    let windows = WindowList(), pictures = Camera(), hands = Hands(), chimes = Chimes(), elements: Elements, microphone: Microphone, systemAudio = SystemAudio()
     weak var line: Line?
     private let words: Words
 
@@ -110,13 +110,14 @@ final class Desk: @unchecked Sendable {
         microphone = Microphone(words)
         hands.noticed = { [weak self] kind in self?.line?.send(["event": "hands", "kind": kind]) }
         microphone.heard = { [weak self] number, sound in self?.line?.send(["event": "sound", "of": number, "pcm": sound.base64EncodedString()]) }
+        systemAudio.heard = { [weak self] number, sound in self?.line?.send(["event": "systemSound", "of": number, "pcm": sound.base64EncodedString()]) }
     }
 
     /// Runs away from the main thread.
     func act(_ what: String, _ a: [String: Any]) -> [String: Any] {
         do {
             switch what {
-            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures, "microphone": Microphone.allowed == .authorized, "nativeMotion": true, "nativeTyping": true]
+            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures, "microphone": Microphone.allowed == .authorized, "nativeMotion": true, "nativeTyping": true, "systemAudio": true]
             case "screens": return ["screens": Screens.all(), "locked": Screens.locked]
             case "pointer":
                 let at = CGEvent(source: nil)?.location ?? .zero
@@ -131,6 +132,10 @@ final class Desk: @unchecked Sendable {
             case "listen":
                 let number = Int(a.number("of"))
                 if a.flag("on") { try microphone.start(number) } else { microphone.stop(number) }
+                return ["ok": true]
+            case "watchAudio":
+                let number = Int(a.number("of"))
+                if a.flag("on") { try systemAudio.start(number, pid: pid_t(a.number("pid"))) } else { systemAudio.stop(number) }
                 return ["ok": true]
             case "keepClipboard": return ["ok": Clipboard.keep()]
             case "returnClipboard": Clipboard.giveBack(); return ["ok": true]

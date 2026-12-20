@@ -357,10 +357,12 @@ class CodingAgentPlanner:
         usage_ledger: UsageLedger | None = None,
         fast_engine: FastEngine | None = None,
         files: FileKeeper | None = None,
+        watch_context_provider: Callable[[], str] | None = None,
     ) -> None:
         self._desktop = desktop
         # Copies of files around each job, for undo. None (as in tests) keeps none.
         self.files = files
+        self.watch_context_provider = watch_context_provider
         # Reading a plan starts the agent's own program, so only the real daemon does it without being asked.
         self.reads_plans = False
         # None (as in tests) means every request goes to the coding agent.
@@ -813,11 +815,19 @@ class CodingAgentPlanner:
             if screen.get("screenshotPath") and Path(str(screen["screenshotPath"])).exists():
                 shot_path = str(screen["screenshotPath"])
 
+        watch_block = ""
+        if callable(self.watch_context_provider):
+            try:
+                watch_block = str(self.watch_context_provider() or "")
+            except Exception:
+                watch_block = ""
+
         full_prompt = (
             f"User request: {prompt}\n"
             f"Workspace directory: {settings.workspaceDir}\n"
             f"{self._desktop.privacy.told()}"
             f"{http_block}"
+            f"{watch_block}"
             f"{screen_block}"
             f"{snapshot_block}"
             f"{self._guide_text('point_at')}"
@@ -1299,6 +1309,12 @@ class CodingAgentPlanner:
         parts, pictures = [seen.text], [seen.view.path] if seen.view else []
         if told := self._desktop.privacy.told():
             parts.insert(0, told)
+        if callable(self.watch_context_provider):
+            try:
+                if watch_ctx := str(self.watch_context_provider() or "").strip():
+                    parts.append(watch_ctx)
+            except Exception:
+                pass
         shot = str((screen or {}).get("screenshotPath") or "")
         if screen:
             parts.append(screen_context_prompt_block(screen))
