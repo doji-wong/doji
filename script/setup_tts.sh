@@ -14,7 +14,7 @@ pick_python() {
   local bundled="$ROOT_DIR/../python/bin/python3"
   local cached="${DOJI_INSTALL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/doji/install}/python/bin/python3"
   local cand resolved
-  for cand in "${DOJI_TTS_PYTHON:-}" "${DOJI_PYTHON:-}" "$bundled" "$cached" python3.12 python3.11 python3.10 python3; do
+  for cand in "${DOJI_TTS_PYTHON:-}" "${DOJI_PYTHON:-}" "$bundled" "$cached" python3.12 python3.13 python3.11 python3.10 python3; do
     [ -n "$cand" ] || continue
     if [ -x "$cand" ]; then
       resolved="$cand"
@@ -23,7 +23,7 @@ pick_python() {
     else
       continue
     fi
-    if "$resolved" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+    if "$resolved" -c 'import sys; raise SystemExit(0 if (3, 10) <= sys.version_info < (3, 14) else 1)' >/dev/null 2>&1; then
       printf '%s/%s\n' "$(cd "$(dirname "$resolved")" && pwd)" "$(basename "$resolved")"
       return 0
     fi
@@ -62,12 +62,12 @@ main() {
   else
     local PY=""
     if ! PY="$(pick_python)"; then
-      echo "ERROR: No compatible Python (3.10+) or uv found." >&2
+      echo "ERROR: No compatible Python (3.10-3.13) or uv found." >&2
       exit 1
     fi
-    if [ ! -x "$VENV_DIR/bin/python3" ]; then
+    if [ ! -x "$VENV_DIR/bin/python3" ] || ! "$VENV_DIR/bin/python3" -c 'import sys; raise SystemExit(0 if (3, 10) <= sys.version_info < (3, 14) else 1)' >/dev/null 2>&1; then
       echo "==> Creating virtualenv with $PY..."
-      "$PY" -m venv "$VENV_DIR"
+      "$PY" -m venv --clear "$VENV_DIR"
     fi
   fi
 

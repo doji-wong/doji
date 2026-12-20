@@ -252,9 +252,10 @@ exit 0
         self.assertTrue(status["system"])
         self.assertEqual(status["piperVoices"], ["en_US-lessac-medium"])
 
-    def test_setup_tts_script_discovers_macos_python_312_and_skips_39(self) -> None:
+    def test_setup_tts_script_discovers_macos_python_312_and_skips_incompatible(self) -> None:
         import shutil
         import subprocess
+        import sys
 
         src_script = Path(__file__).resolve().parents[1] / "script" / "setup_tts.sh"
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,26 +266,44 @@ exit 0
 
             bin_dir = tmp_path / "bin"
             bin_dir.mkdir()
-            old_py = bin_dir / "python3"
-            old_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-            old_py.chmod(0o755)
+            # Helper script: runs real python3 with a spoofed sys.version_info when checking version bounds.
+            def make_fake_python(path: Path, major: int, minor: int) -> None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    "#!/bin/sh\n"
+                    f"exec \"{sys.executable}\" -c "
+                    f"'import sys; sys.version_info = ({major}, {minor}, 0); exec(sys.argv[1])' \"$2\"\n",
+                    encoding="utf-8",
+                )
+                path.chmod(0o755)
 
+            make_fake_python(bin_dir / "python3", 3, 9)  # stock macOS Python 3.9: too old
             bundled_py = tmp_path / "app" / "python" / "bin" / "python3"
-            bundled_py.parent.mkdir(parents=True)
-            bundled_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            bundled_py.chmod(0o755)
+            make_fake_python(bundled_py, 3, 14)  # Python 3.14: no onnxruntime macOS x86_64 wheels
 
             xdg_data = tmp_path / "share"
             cached_py = xdg_data / "doji" / "install" / "python" / "bin" / "python3"
-            cached_py.parent.mkdir(parents=True)
-            cached_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            cached_py.chmod(0o755)
+            make_fake_python(cached_py, 3, 12)  # install_mac.sh standalone Python 3.12
 
             env = {
                 "PATH": f"{bin_dir}:/usr/bin:/bin",
                 "HOME": str(tmp_path),
                 "XDG_DATA_HOME": str(xdg_data),
             }
+            # 1) Skips bundled 3.14 and picks cached 3.12.
+            res_cached = subprocess.run(
+                ["/bin/bash", "-c", f'source "{script}" && pick_python'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res_cached.returncode, 0, res_cached.stderr)
+            self.assertEqual(res_cached.stdout.strip(), str(cached_py))
+
+            # 2) Bundled 3.12 takes priority over cached 3.12.
+            make_fake_python(bundled_py, 3, 12)
             res_bundled = subprocess.run(
                 ["/bin/bash", "-c", f'source "{script}" && pick_python'],
                 env=env,
@@ -296,18 +315,8 @@ exit 0
             self.assertEqual(res_bundled.returncode, 0, res_bundled.stderr)
             self.assertEqual(res_bundled.stdout.strip(), str(bundled_py))
 
-            bundled_py.unlink()
-            res = subprocess.run(
-                ["/bin/bash", "-c", f'source "{script}" && pick_python'],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout.strip(), str(cached_py))
-
+            # 3) Without compatible 3.10-3.13 Python, both 3.9 and 3.14 are rejected.
+            make_fake_python(bundled_py, 3, 14)
             cached_py.unlink()
             res_old = subprocess.run(
                 ["/bin/bash", "-c", f'source "{script}" && PATH="{bin_dir}" pick_python'],
