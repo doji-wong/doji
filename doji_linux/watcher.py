@@ -63,6 +63,20 @@ def _format_ts(seconds: float) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
+def _clean_title(title: str) -> str:
+    """Strip noisy browser suffixes like ' - YouTube and 5 more pages - Personal 2 - Microsoft Edge'."""
+    text = (title or "").replace("\u200b", "").strip()
+    text = re.sub(r"\s+and\s+\d+\s+more\s+pages?\b.*$", "", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"\s*[-—|]\s*(?:Personal(?:\s+\d+)?|Work|Profile\s+\d+|Microsoft\s+Edge|Google\s+Chrome|Mozilla\s+Firefox|Brave|Safari|Arc|Chromium).*$",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"\s*[-—|]\s*YouTube\s*$", "", text, flags=re.IGNORECASE)
+    return text.strip() or "Course Notes"
+
+
 def _slugify(text: str, fallback: str = "course-notes") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", (text or "").strip().lower()).strip("-")
     return (cleaned[:48].rstrip("-")) or fallback
@@ -175,31 +189,36 @@ def _norm_token(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
 
 
-def find_pipewire_app_node(window: dict[str, Any] | None, *, dump_json: str | None = None) -> int | None:
-    """Find the PipeWire Stream/Output/Audio node ID belonging to `window` (PID or app class match)."""
+def find_pulse_app_stream(window: dict[str, Any] | None, *, dump_json: str | None = None) -> int | None:
+    """Find the PipeWire/PulseAudio sink-input index belonging to `window` (for safe `parec --monitor-stream`)."""
     if IS_MAC or not window:
         return None
     raw = dump_json
     if raw is None:
-        if not shutil.which("pw-dump"):
+        if not shutil.which("pactl"):
             return None
         try:
-            proc = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=2.0, check=False)
+            proc = subprocess.run(
+                ["pactl", "-f", "json", "list", "sink-inputs"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
             if proc.returncode != 0:
                 return None
             raw = proc.stdout
         except (OSError, subprocess.SubprocessError):
             return None
     try:
-        objects = json.loads(raw)
+        items = json.loads(raw)
     except ValueError:
         return None
-    if not isinstance(objects, list):
+    if not isinstance(items, list):
         return None
 
     target_pid = str(window.get("pid") or "").strip()
     bundle = _norm_token(window.get("bundleID"))
-    # Handle common Linux binary/class pairs (e.g., microsoft-edge <-> msedge, google-chrome <-> chrome).
     aliases = {bundle} if bundle else set()
     if "edge" in bundle:
         aliases.update({"msedge", "microsoftedge", "edge"})
@@ -210,17 +229,15 @@ def find_pipewire_app_node(window: dict[str, Any] | None, *, dump_json: str | No
 
     pid_match: int | None = None
     name_match: int | None = None
-    for obj in objects:
-        if not isinstance(obj, dict):
+    for item in items:
+        if not isinstance(item, dict):
             continue
-        props = (obj.get("info") or {}).get("props") or {}
-        if props.get("media.class") != "Stream/Output/Audio":
+        idx = item.get("index")
+        if not isinstance(idx, int):
             continue
-        node_id = obj.get("id")
-        if not isinstance(node_id, int):
-            continue
+        props = item.get("properties") or {}
         if target_pid and str(props.get("application.process.id") or "").strip() == target_pid:
-            pid_match = node_id
+            pid_match = idx
             break
         candidates = {
             _norm_token(props.get("application.name")),
@@ -229,41 +246,19 @@ def find_pipewire_app_node(window: dict[str, Any] | None, *, dump_json: str | No
             _norm_token(props.get("node.name")),
         }
         if aliases and any(a and c and (a in c or c in a) for a in aliases for c in candidates):
-            name_match = node_id
+            name_match = idx
     return pid_match if pid_match is not None else name_match
 
 
-def system_audio_command(window: dict[str, Any] | None = None) -> tuple[list[str] | None, str]:
-    """Return (command, scope) streaming 16 kHz mono s16le PCM to stdout.
-
-    scope is 'app' (isolated PipeWire app stream), 'system' (dynamic default sink), or 'none'.
-    """
+def _dynamic_sink_audio_command() -> tuple[list[str] | None, str]:
+    """Capture the default output monitor without ever touching a microphone or switching Bluetooth A2DP to HFP."""
     if IS_MAC:
         return None, "none"
     if shutil.which("pw-record"):
         at_once = ["stdbuf", "-o0"] if shutil.which("stdbuf") else []
-        node_id = find_pipewire_app_node(window)
-        if node_id is not None:
-            return (
-                [
-                    *at_once,
-                    "pw-record",
-                    "--target",
-                    str(node_id),
-                    "--raw",
-                    "--rate",
-                    str(SAMPLE_RATE),
-                    "--channels",
-                    "1",
-                    "--format",
-                    "s16",
-                    "-P",
-                    '{ application.name = "Doji", node.name = "doji-course-audio" }',
-                    "-",
-                ],
-                "app",
-            )
-        # Dynamic default-sink capture: follows speaker <-> Bluetooth switches automatically.
+        # Both `stream.capture.sink = true` AND `stream.monitor = true` are required:
+        # without `stream.monitor = true`, WirePlumber's autoswitch-bluetooth-profile.lua
+        # treats the capture stream as a voice call and drops Bluetooth headsets from A2DP into HFP mono.
         return (
             [
                 *at_once,
@@ -276,37 +271,50 @@ def system_audio_command(window: dict[str, Any] | None = None) -> tuple[list[str
                 "--format",
                 "s16",
                 "-P",
-                '{ stream.capture.sink = true, application.name = "Doji", node.name = "doji-course-audio" }',
+                '{ stream.capture.sink = true, stream.monitor = true, application.name = "Doji", node.name = "doji-course-audio" }',
                 "-",
             ],
             "system",
         )
-    if shutil.which("parec") and shutil.which("pactl"):
-        try:
-            proc = subprocess.run(
-                ["pactl", "get-default-sink"],
-                capture_output=True,
-                text=True,
-                timeout=2.0,
-                check=False,
-            )
-            sink = proc.stdout.strip()
-            if sink:
-                return (
-                    [
-                        "parec",
-                        "--raw",
-                        f"--rate={SAMPLE_RATE}",
-                        "--channels=1",
-                        "--format=s16le",
-                        f"--device={sink}.monitor",
-                        "--client-name=Doji",
-                    ],
-                    "system",
-                )
-        except (OSError, subprocess.SubprocessError):
-            pass
+    if shutil.which("parec"):
+        return (
+            [
+                "parec",
+                "--raw",
+                f"--rate={SAMPLE_RATE}",
+                "--channels=1",
+                "--format=s16le",
+                "--device=@DEFAULT_MONITOR@",
+                "--client-name=Doji",
+            ],
+            "system",
+        )
     return None, "none"
+
+
+def system_audio_command(window: dict[str, Any] | None = None) -> tuple[list[str] | None, str]:
+    """Return (command, scope) streaming 16 kHz mono s16le PCM to stdout safely (never switching Bluetooth to HFP).
+
+    scope is 'app' (isolated playback monitor via `parec --monitor-stream`), 'system' (dynamic sink monitor), or 'none'.
+    """
+    if IS_MAC:
+        return None, "none"
+    if shutil.which("parec"):
+        stream_idx = find_pulse_app_stream(window)
+        if stream_idx is not None:
+            return (
+                [
+                    "parec",
+                    "--raw",
+                    f"--rate={SAMPLE_RATE}",
+                    "--channels=1",
+                    "--format=s16le",
+                    f"--monitor-stream={stream_idx}",
+                    "--client-name=Doji",
+                ],
+                "app",
+            )
+    return _dynamic_sink_audio_command()
 
 
 @dataclass
@@ -541,7 +549,7 @@ class CourseWatcher:
                     "summary": f"Private mode only allows {privacy.name()}. Switch to that app or turn off Private mode first.",
                 }
 
-        final_title = (title or "").strip() or detected_title
+        final_title = _clean_title((title or "").strip() or detected_title)
         out_path, slides_dir = self._resolve_output_path(output_path, final_title)
         slides_dir.mkdir(parents=True, exist_ok=True)
 
@@ -585,8 +593,7 @@ class CourseWatcher:
             f"# {final_title}\n\n"
             f"- **Started:** {datetime.now().strftime('%Y-%m-%d %H:%M')}\n"
             f"- **Audio:** {audio_scope if can_audio else 'off'}\n"
-            f"- **Status:** Watching live (raw capture; clean notes will be synthesized when stopped)\n\n"
-            f"## Live Capture\n\n"
+            f"- **Status:** Watching live (key takeaways will be written here when stopped)\n"
         )
         out_path.write_text(header, encoding="utf-8")
 
@@ -618,12 +625,6 @@ class CourseWatcher:
             **self.status(),
             "summary": f"Watching '{final_title}' ({mode_desc}) and saving notes to {out_path}.{extra} Say 'stop taking notes' when done.",
         }
-
-    def _append_live(self, session: WatchSession, line: str) -> None:
-        with self._lock:
-            with contextlib.suppress(OSError):
-                with session.output_path.open("a", encoding="utf-8") as fh:
-                    fh.write(line)
 
     def _slide_loop(self, session: WatchSession) -> None:
         while not self._stop_event.is_set():
@@ -704,9 +705,6 @@ class CourseWatcher:
             if len(session.slides) >= self._max_slides:
                 session.slide_cap_reached = True
 
-        rel = os.path.relpath(dest, session.output_path.parent)
-        preview = f" — {' '.join(ocr_text.split())[:140]}" if ocr_text else ""
-        self._append_live(session, f"- **[{_format_ts(elapsed)}]** *Slide {idx} captured* (`{rel}`){preview}\n")
         self._emit_status()
 
     def _open_audio_stream(self, session: WatchSession, audio_cmd: list[str] | None) -> tuple[Any, subprocess.Popen[bytes] | None]:
@@ -724,64 +722,85 @@ class CourseWatcher:
         return proc.stdout, proc
 
     def _audio_loop(self, session: WatchSession, audio_cmd: list[str] | None) -> None:
-        stream: Any = None
-        proc: subprocess.Popen[bytes] | None = None
-        try:
-            stream, proc = self._open_audio_stream(session, audio_cmd)
-            if stream is None:
-                return
-            with self._lock:
-                self._audio_stream = stream
+        min_bytes = int(self._min_chunk_seconds * _BYTES_PER_SECOND)
+        max_bytes = int(self._max_chunk_seconds * _BYTES_PER_SECOND)
+        pause_bytes = int(self._pause_seconds * _BYTES_PER_SECOND)
+        frame_bytes = int(DEFAULT_FRAME_SECONDS * _BYTES_PER_SECOND)
+        min_flush_bytes = int(MIN_FLUSH_SECONDS * _BYTES_PER_SECOND)
+        buf = bytearray()
+        chunk_start = max(0.0, self._clock() - session.started_monotonic)
+        active_cmd = audio_cmd
+        fell_back = False
 
-            min_bytes = int(self._min_chunk_seconds * _BYTES_PER_SECOND)
-            max_bytes = int(self._max_chunk_seconds * _BYTES_PER_SECOND)
-            pause_bytes = int(self._pause_seconds * _BYTES_PER_SECOND)
-            frame_bytes = int(DEFAULT_FRAME_SECONDS * _BYTES_PER_SECOND)
-            min_flush_bytes = int(MIN_FLUSH_SECONDS * _BYTES_PER_SECOND)
-            buf = bytearray()
-            chunk_start = max(0.0, self._clock() - session.started_monotonic)
-
-            while not self._stop_event.is_set():
-                data = stream.read(4096)
-                if not data:
+        while not self._stop_event.is_set():
+            stream: Any = None
+            proc: subprocess.Popen[bytes] | None = None
+            try:
+                stream, proc = self._open_audio_stream(session, active_cmd)
+                if stream is None:
                     break
-                if not buf:
-                    chunk_start = max(0.0, self._clock() - session.started_monotonic)
-                buf.extend(data)
-                split = _split_audio_chunk(
-                    bytes(buf),
-                    min_bytes=min_bytes,
-                    max_bytes=max_bytes,
-                    silence_rms=self._silence_rms,
-                    pause_bytes=pause_bytes,
-                    frame_bytes=frame_bytes,
-                )
-                if split is not None:
-                    ready, remainder = split
-                    self._flush_audio(session, ready, chunk_start)
-                    buf = bytearray(remainder)
-                    if buf:
-                        chunk_start = max(0.0, self._clock() - session.started_monotonic - len(buf) / _BYTES_PER_SECOND)
-
-            if len(buf) >= min_flush_bytes:
-                self._flush_audio(session, bytes(buf), chunk_start)
-        except Exception:  # noqa: BLE001 - best-effort audio capture
-            pass
-        finally:
-            if proc is not None:
-                with contextlib.suppress(OSError):
-                    proc.terminate()
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    proc.wait(timeout=2.0)
                 with self._lock:
-                    if self._audio_proc is proc:
-                        self._audio_proc = None
-            if stream is not None and proc is None:
-                with contextlib.suppress(Exception):
-                    stream.close()
-            with self._lock:
-                if self._audio_stream is stream:
-                    self._audio_stream = None
+                    self._audio_stream = stream
+
+                while not self._stop_event.is_set():
+                    data = stream.read(4096)
+                    if not data:
+                        break
+                    if not buf:
+                        chunk_start = max(0.0, self._clock() - session.started_monotonic)
+                    buf.extend(data)
+                    split = _split_audio_chunk(
+                        bytes(buf),
+                        min_bytes=min_bytes,
+                        max_bytes=max_bytes,
+                        silence_rms=self._silence_rms,
+                        pause_bytes=pause_bytes,
+                        frame_bytes=frame_bytes,
+                    )
+                    if split is not None:
+                        ready, remainder = split
+                        self._flush_audio(session, ready, chunk_start)
+                        buf = bytearray(remainder)
+                        if buf:
+                            chunk_start = max(0.0, self._clock() - session.started_monotonic - len(buf) / _BYTES_PER_SECOND)
+            except Exception:  # noqa: BLE001 - best-effort audio capture
+                break
+            finally:
+                if proc is not None:
+                    with contextlib.suppress(OSError):
+                        proc.terminate()
+                    with contextlib.suppress(OSError, subprocess.SubprocessError):
+                        proc.wait(timeout=2.0)
+                    with self._lock:
+                        if self._audio_proc is proc:
+                            self._audio_proc = None
+                if stream is not None and proc is None:
+                    with contextlib.suppress(Exception):
+                        stream.close()
+                with self._lock:
+                    if self._audio_stream is stream:
+                        self._audio_stream = None
+
+            # If an app-isolated `--monitor-stream` ended mid-session (e.g., tab reload / next video),
+            # fall back once to dynamic default-sink monitor so recording keeps going without losing audio.
+            if (
+                not self._stop_event.is_set()
+                and self._audio_stream_factory is None
+                and session.audio_scope == "app"
+                and not fell_back
+            ):
+                fallback_cmd, fallback_scope = _dynamic_sink_audio_command()
+                if fallback_cmd:
+                    fell_back = True
+                    active_cmd = fallback_cmd
+                    with self._lock:
+                        session.audio_scope = fallback_scope
+                    self._emit_status()
+                    continue
+            break
+
+        if len(buf) >= min_flush_bytes:
+            self._flush_audio(session, bytes(buf), chunk_start)
 
     def _flush_audio(self, session: WatchSession, pcm: bytes, at_seconds: float) -> None:
         if self._transcribe is None:
@@ -793,30 +812,28 @@ class CourseWatcher:
             return
         with self._lock:
             session.transcripts.append(TranscriptSegment(at_seconds=at_seconds, text=text))
-        self._append_live(session, f"- **[{_format_ts(at_seconds)}]** {text}\n")
         self._emit_status()
 
     def _build_synthesis_prompt(self, session: WatchSession) -> str:
         lines = [
-            f"You are writing clean, structured study notes in Markdown for a course/video titled: {session.title}",
-            "Use BOTH the timestamped desktop audio transcript AND the on-screen slide OCR text / captured slide images below.",
-            "If OCR on a slide looks incomplete or shows a diagram, chart, or formula, inspect the local slide image file directly.",
-            "Produce ONLY the final Markdown document with:",
-            "- `# <Title>`",
-            "- `## Summary` (2-4 bullet points)",
-            "- `## Key Notes` (grouped by topic with `[MM:SS]` timestamps, clear explanations, and any code snippets/formulas from the audio or slide OCR)",
-            "- `## Captured Slides` (keep the relative markdown image links for important slides)",
-            "Be accurate to the transcript and on-screen slide text. Do not invent facts that weren't captured.",
+            f"You are writing concise, high-signal takeaways in Markdown for a video/course titled: {session.title}",
+            "Use the timestamped source audio and on-screen slide OCR below as source material ONLY.",
+            "Do NOT call any tools, do NOT write files yourself, and do NOT include a raw or verbatim transcript section.",
+            "Skip sponsor segments, filler, and repeated browser UI noise. Reply directly with ONLY the final Markdown text:",
+            f"- `# {session.title}`",
+            "- `## Key Takeaways` (crisp, scannable bullet points grouped by topic with `[MM:SS]` timestamps, concrete insights, and any code/commands/formulas)",
+            "- `## Notable Slides` (ONLY include relative markdown image links for slides that show actual diagrams, code, or meaningful visuals — omit redundant talking-head or browser-tab captures; omit this section if none are notable)",
+            "Be strictly faithful to what was actually said or shown. Never invent facts.",
             "",
-            "### Spoken Audio Transcript",
+            "### Source Audio (do not reproduce verbatim)",
         ]
         if session.transcripts:
             for seg in session.transcripts:
                 lines.append(f"[{_format_ts(seg.at_seconds)}] {seg.text}")
         else:
-            lines.append("(No spoken audio transcript captured.)")
+            lines.append("(No spoken audio captured.)")
         lines.append("")
-        lines.append("### Captured Slides & On-Screen OCR Text")
+        lines.append("### Source Slides & On-Screen OCR")
         if session.slides:
             for idx, sl in enumerate(session.slides, 1):
                 rel = os.path.relpath(sl.path, session.output_path.parent)
@@ -836,18 +853,21 @@ class CourseWatcher:
             f"- **Duration:** {_format_ts(duration_seconds)}",
             f"- **Audio source:** {session.audio_scope if session.capture_audio else 'off'}",
             f"- **Slides captured:** {len(session.slides)}" + (" (session cap reached)" if session.slide_cap_reached else ""),
-            f"- **Transcript segments:** {len(session.transcripts)}",
             "",
-            "## Transcript",
+            "## Key Takeaways",
+            "",
+            "_Automatic AI summary could not run (no model answered). Key captured highlights:_",
             "",
         ]
         if session.transcripts:
-            for seg in session.transcripts:
-                out.append(f"- **[{_format_ts(seg.at_seconds)}]** {seg.text}")
+            # Keep only concise first-sentence highlights (never dump the full verbatim transcript).
+            for seg in session.transcripts[:12]:
+                first = re.split(r"(?<=[.!?])\s+", seg.text.strip(), maxsplit=1)[0][:180]
+                out.append(f"- **[{_format_ts(seg.at_seconds)}]** {first}")
         else:
-            out.append("_No audio transcript was captured._")
+            out.append("- _No audio highlights were captured._")
         if session.slides:
-            out.extend(["", "## Captured Slides", ""])
+            out.extend(["", "## Notable Slides", ""])
             for idx, sl in enumerate(session.slides, 1):
                 rel = os.path.relpath(sl.path, session.output_path.parent)
                 out.append(f"### Slide {idx} ({_format_ts(sl.at_seconds)})")
@@ -897,10 +917,14 @@ class CourseWatcher:
             try:
                 prompt = self._build_synthesis_prompt(session)
                 candidate = (self._synthesize(prompt, session) or "").strip()
+                if candidate.startswith("```") and candidate.endswith("```"):
+                    inner = candidate.splitlines()
+                    if len(inner) >= 3:
+                        candidate = "\n".join(inner[1:-1]).strip()
                 if candidate:
                     markdown = candidate + "\n"
                     synthesized = True
-            except Exception:  # noqa: BLE001 - fall back to raw structured notes
+            except Exception:  # noqa: BLE001 - fall back to concise highlights
                 markdown = ""
 
         if not markdown:
