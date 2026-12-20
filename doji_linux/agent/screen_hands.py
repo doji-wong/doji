@@ -38,6 +38,22 @@ SETTLE: dict[str, float] = {
     "your_turn": 0.0,
 }
 SUBMIT_SETTLE = 0.5
+# Brief pause between two steps inside one batched `act` call so focus, selection, and clipboard commit cleanly.
+# Never applied after the last step (which uses SETTLE) or on single-step calls.
+INTER_STEP_SETTLE: dict[str, float] = {
+    "click": 0.05, "double_click": 0.06, "right_click": 0.08, "drag": 0.05,
+    "focus": 0.10, "open_app": 0.25, "open_url": 0.45, "workspace": 0.15,
+    "key": 0.04, "type": 0.03,
+}
+_CLIPBOARD_KEYS = frozenset({"ctrl+c", "cmd+c", "command+c", "ctrl+x", "cmd+x", "command+x", "ctrl+shift+c"})
+
+
+def _inter_step_pause(kind: str, step: dict[str, Any]) -> float:
+    if kind == "key":
+        norm = str(step.get("key") or "").strip().lower().replace(" ", "")
+        if norm in _CLIPBOARD_KEYS:
+            return 0.08
+    return INTER_STEP_SETTLE.get(kind, 0.0)
 
 ACTIONS = tuple(SETTLE)
 
@@ -46,6 +62,8 @@ ACT_TOOL: dict[str, Any] = {
     "name": "act",
     "description": (
         "Do one or more steps on the user's screen, in order, then get a new picture. "
+        "Batch every step that doesn't need a fresh picture (such as click+type+submit or drag+key(ctrl+c)+focus+key(ctrl+v)) into one call; "
+        "stop before clicking coordinates in a newly opened or focused window. "
         "x and y are pixels on the newest picture. The list stops at the first step that fails."
     ),
     "inputSchema": {
@@ -75,10 +93,12 @@ ACT_TOOL: dict[str, Any] = {
                         "times": {"type": "integer", "description": "key: how often to press it"},
                         "app": {"type": "string", "description": "open_app: its name; switches to it if it is open"},
                         "url": {"type": "string", "description": "open_url: the address; opens a new browser tab"},
+                        "browser": {"type": "string", "description": "open_url: browser name if a specific one was asked for"},
+                        "new_tab": {"type": "boolean", "description": "open_url: default true; false to use the current tab"},
                         "window": {"type": "string", "description": "focus, close_window, send_to_workspace, fullscreen: a handle such as w2"},
                         "workspace": {"type": "string", "description": "workspace: the one to go to. send_to_workspace: where the window goes"},
                         "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
-                        "amount": {"type": "integer", "description": "scroll: wheel notches (5 is about half a page); volume: percent"},
+                        "amount": {"type": "integer", "description": "scroll: wheel notches (5 is about half a page, 10 is about a full page); volume: percent"},
                         "action": {"type": "string", "description": "volume: up, down, set, mute, unmute. media: play, pause, next, previous"},
                         "seconds": {"type": "number", "description": "wait: up to 10"},
                         "whole_screen": {"type": "boolean", "description": "look: show every window, not just the focused one"},
@@ -235,7 +255,9 @@ class ScreenHands:
         last = "wait"
         whole = False
         clicked: list[tuple[float, float]] = []  # where it clicked in this list, on the picture
-        for number, step in enumerate(steps[:MAX_ACTIONS_PER_CALL], 1):
+        batch = steps[:MAX_ACTIONS_PER_CALL]
+        total = len(batch)
+        for number, step in enumerate(batch, 1):
             kind = str((step or {}).get("do") or "") if isinstance(step, dict) else ""
             try:
                 if kind not in SETTLE:
@@ -252,6 +274,13 @@ class ScreenHands:
                     if kind == "drag":
                         clicked.append((float(step["to_x"]), float(step["to_y"])))
                 last = "submit" if kind == "type" and step.get("submit") else kind
+                if number < total:
+                    next_step = batch[number]
+                    next_kind = str((next_step or {}).get("do") or "") if isinstance(next_step, dict) else ""
+                    if next_kind not in ("look", "wait", "your_turn"):
+                        pause = _inter_step_pause(kind, step)
+                        if pause > 0:
+                            self._sleep(pause)
             except StepFailed as exc:
                 results.append(f"{number} {kind or 'step'}: FAILED, {exc}")
                 if number < len(steps):
@@ -457,7 +486,12 @@ class ScreenHands:
             return "open_app", {"app": app}, f"Opening {app}", lambda: self._open_app(app)
         if kind == "open_url":
             url = text_of("url")
-            return "open_url", {"url": url, "newTab": True}, "Opening a page", lambda: d.open_url(url, cursor=cur, new_tab=True)
+            browser = str(step.get("browser") or "").strip() or None
+            new_tab = True if step.get("new_tab") is None else bool(step.get("new_tab"))
+            args: dict[str, Any] = {"url": url, "newTab": new_tab}
+            if browser:
+                args["browser"] = browser
+            return "open_url", args, "Opening a page", lambda: d.open_url(url, browser=browser, cursor=cur, new_tab=new_tab)
         if kind == "focus":
             window = self._window(step)
             return "highlight_window", {"window": self._app_of(window)}, "Switching window", lambda: d.highlight_window(window, cursor=cur, hold_seconds=0.6)
