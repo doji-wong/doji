@@ -89,6 +89,7 @@ def _canonical_prompt(prompt: str) -> str:
     """The command without the words around it. Speech comes as a sentence: "Hey Doji, open Firefox, please."""
     value = in_english(prompt)
     value = re.sub(r"(?i)^(?:(?:hey|hi|hello|ok|okay)[\s,]+)?doji\b[\s,:.!]*", "", value)
+    value = re.sub(r"(?i)^(?:hey|hi|hello|ok|okay)[\s,:.!]+(?=\S)", "", value)
     value = re.sub(r"(?i)^(can you|could you|would you|please|pls|help me)\s+", "", value)
     value = re.sub(r"(?i)[\s,]+(for me|please|pls)[.?!]*$", "", value)
     return value.strip().rstrip("?!. ")
@@ -384,6 +385,19 @@ def parse_single_command(prompt: str) -> HeuristicCommand | None:
         q = m.group(1).strip()
         if q and normalize_agent_text(q) not in _VAGUE_MEDIA_QUERIES:
             return HeuristicCommand(intent="play_youtube", text=q, new_tab=wants_new_tab, browser=target_browser)
+    m = re.match(
+        rf"(?i)^(?:open|go\s+to)\s+youtube(?:\s+(?:using|in|with|on)\s+(?:the\s+)?(?P<browser>{_BROWSER_NAMES}))?\s+(?:and|then)\s+play\s+(?P<query>.+)$",
+        web_prompt,
+    )
+    if m:
+        q = m.group("query").strip()
+        if q and normalize_agent_text(q) not in _VAGUE_MEDIA_QUERIES:
+            return HeuristicCommand(
+                intent="play_youtube",
+                text=q,
+                new_tab=wants_new_tab,
+                browser=target_browser or (m.group("browser").strip() if m.group("browser") else None),
+            )
 
     # Search YouTube / GitHub / Reddit
     m = re.match(r"(?i)^search\s+(youtube|github|reddit)\s+for\s+(.+)$", web_prompt)

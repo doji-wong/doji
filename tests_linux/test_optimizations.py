@@ -671,6 +671,27 @@ class TestRepetitiveSpeedups(unittest.TestCase):
             self.assertTrue(matched.skill.pinned)
             self.assertEqual([a["tool"] for a in matched.actions], ["switch_workspace", "open_app"])
 
+    def test_greeting_and_open_youtube_and_play_fast_path(self) -> None:
+        from doji_linux.agent.heuristic_planner import parse_single_command
+
+        cmd = parse_single_command("hi open youtube on edge and play thedog aot ost")
+        self.assertIsNotNone(cmd)
+        assert cmd is not None
+        self.assertEqual(cmd.intent, "play_youtube")
+        self.assertEqual(cmd.text, "thedog aot ost")
+        self.assertEqual(cmd.browser, "edge")
+
+        cmd2 = parse_single_command("open youtube and play the dog aot")
+        self.assertIsNotNone(cmd2)
+        assert cmd2 is not None
+        self.assertEqual(cmd2.intent, "play_youtube")
+        self.assertEqual(cmd2.text, "the dog aot")
+        self.assertIsNone(cmd2.browser)
+
+        # Vague requests and bare greetings must still defer to the agent.
+        self.assertIsNone(parse_single_command("open youtube and play my favorite music"))
+        self.assertIsNone(parse_single_command("hi"))
+
 
 if __name__ == "__main__":
     unittest.main()
