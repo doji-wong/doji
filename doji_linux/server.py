@@ -39,6 +39,7 @@ from .linux.stt import LANGUAGES, SpeechInput
 from .linux.tts import SpeechOutput
 from .models import ModelLists
 from .route_catalog import API_GUIDE, bootstrap_routes, public_routes_response
+from .watcher import CourseWatcher
 
 
 # Doji only listens on this computer, but any web page open in a browser here could still send it
@@ -164,6 +165,13 @@ class DojiRuntime:
         self.speech_input.connect(
             self._voice_event, languages=lambda: self.settings_store.get().voiceLanguages, before=self.speech_output.stop
         )
+        self.watcher = CourseWatcher(
+            desktop=self.desktop,
+            transcribe=self.speech_input.transcribe_pcm if self.speech_input.installed() else None,
+            synthesize=self._synthesize_watch_notes if watch_input else None,
+            emit=self.cursor_hub.emit,
+        )
+        self.agent.watcher = self.watcher
         self.speech_output.languages = self.speech_input.languages
         self.cursor_hub.run_state = self.agent.gate.snapshot
         self.agent.gate.listen(lambda event: self.cursor_hub.emit("run_state", **event))
@@ -438,6 +446,9 @@ class DojiRuntime:
                         {"contractVersion": CONTRACT_VERSION, **runtime.speech_output.status(), "listening": runtime.speech_input.status()}
                     )
                     return
+                if path == "/v1/watch/status":
+                    self._send_json(runtime.watcher.status())
+                    return
                 if path == "/v1/agent/sessions":
                     self._send_json(runtime.agent.sessions())
                     return
@@ -563,6 +574,19 @@ class DojiRuntime:
                     if path == "/v1/voice/stop":
                         runtime.speech_output.stop()
                         self._send_json({"contractVersion": CONTRACT_VERSION, "ok": True, "summary": "Stopped voice output."})
+                        return
+                    if path == "/v1/watch/start":
+                        opts = body if isinstance(body, dict) else {}
+                        self._send_json(
+                            runtime.watcher.start(
+                                window=str(opts.get("window") or "") or None,
+                                output_path=str(opts.get("outputPath") or "") or None,
+                                title=str(opts.get("title") or "") or None,
+                            )
+                        )
+                        return
+                    if path == "/v1/watch/stop":
+                        self._send_json(runtime.watcher.stop())
                         return
                     if path == "/v1/agent/run":
                         self._send_json(runtime.agent.run(body))
@@ -1134,7 +1158,18 @@ class DojiRuntime:
         write_private_file(self.manifest_path.with_name("curl-auth"), f'header = "Authorization: Bearer {self.api_token}"\n')
         write_private_file(self.manifest_path.with_name("api-token"), f"{self.api_token}\n")
 
+    def _synthesize_watch_notes(self, prompt: str, _session: Any) -> str | None:
+        """Synthesize clean Markdown notes via the user's configured model (text-only answer tier)."""
+        try:
+            reply = self.agent.run({"prompt": prompt, "mode": "answer", "unattended": True})
+            if reply.get("ok") and reply.get("summary"):
+                return str(reply["summary"])
+        except Exception:  # noqa: BLE001 - fall back to raw structured transcript
+            return None
+        return None
+
     def stop(self) -> None:
+        self.watcher.close()
         self.agent.automations.stop()
         self.agent.cancel()
         self.agent.close()

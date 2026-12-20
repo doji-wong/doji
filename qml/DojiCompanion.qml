@@ -44,8 +44,9 @@ PanelWindow {
   readonly property bool yielding: !!service && service.runState === "waiting"  // the user's hands are busy
   readonly property bool listening: !!service && service.voiceState === "listening"
   readonly property bool talking: !!service && service.voiceState !== ""
+  readonly property bool watching: !!service && service.watching
   readonly property bool typing: fieldOpen && !talking
-  readonly property bool pillShown: fieldOpen || running || talking
+  readonly property bool pillShown: fieldOpen || running || talking || watching
   readonly property bool shown: pillShown || cardOpen
   readonly property bool waits: card.kind === "plan" || card.kind === "question"   // for a yes or no
   readonly property bool asking: cardOpen && waits
@@ -691,7 +692,8 @@ PanelWindow {
         elide: Text.ElideRight
         text: win.talking ? words.t(win.listening ? "pill.listening" : "pill.hearing")
           : win.paused ? words.t("pill.paused") : win.showing ? words.t("pill.yourTurn")
-          : win.yielding ? words.t("pill.waiting") : (win.task || words.t("pill.working"))
+          : win.yielding ? words.t("pill.waiting")
+          : (win.running ? (win.task || words.t("pill.working")) : (win.watching ? words.t("pill.watching") : (win.task || words.t("pill.working"))))
         color: win.look.text
         font.family: win.look.family
         font.pixelSize: win.look.title
@@ -740,6 +742,7 @@ PanelWindow {
           label: words.t("button.stop")
           onClicked: {
             if (win.talking) { win.service.listen("cancel"); return }
+            if (win.watching && !win.running) { win.focused = false; win.service.stopWatching(); return }
             win.focused = false
             win.service.cancelActiveRun()
           }

@@ -32,6 +32,10 @@ Item {
   // Hold to talk: "" | listening | hearing (turning it into words). The daemon records; this shows it.
   property string voiceState: ""
   property real voiceLevel: 0        // 0 to 1
+  property bool watching: false
+  property string watchTitle: ""
+  property int watchSlides: 0
+  property int watchSegments: 0
   readonly property bool canTalk: !!(settingsData.sttStatus && settingsData.sttStatus.ready)
   property var recentRuns: []
   // The control panel is open, so it has the keyboard.
@@ -199,6 +203,11 @@ Item {
       applyRunState(ev.run || { state: "idle" })
     } else if (ev.type === "voice") {
       applyVoice(ev)
+    } else if (ev.type === "watch") {
+      watching = !!ev.active
+      watchTitle = String(ev.title || "")
+      watchSlides = Number(ev.slideCount || 0)
+      watchSegments = Number(ev.transcriptCount || 0)
     } else if (ev.type === "run_state") {
       applyRunState(ev)
     } else if (ev.type === "make_way") {
@@ -575,6 +584,13 @@ Item {
   }
 
   function testVoice(cb) { act("/v1/voice/test", {}, cb) }
+  function stopWatching(cb) {
+    httpJson("POST", "/v1/watch/stop", {}, function(status, data) {
+      watching = false
+      if (data && data.summary) companion.showAnswer(String(data.summary), data.ok !== false, false)
+      if (cb) cb(status, data)
+    })
+  }
 
   // The Doji hotkey: an answer Doji waits for, else the field to type in.
   function toggleMiniCommand() {

@@ -77,6 +77,39 @@ RISKY_SKILL_TOOLS = frozenset({"type_in_terminal", "type_text", "clear_and_type"
 _TEACH_SHORTCUT_RE = re.compile(
     r"(?i)^(?:remember\s+(?:shortcut|routine|workflow)|save\s+(?:shortcut|routine|workflow)|when\s+i\s+say)\s+[\"']?([^:\"'\n,]{2,60})[\"']?\s*(?::|,|\bdo\b)\s*(.+)$"
 )
+_WATCH_STOP_RE = re.compile(
+    r"(?i)^(?:(?:hey|hi|hello|ok|okay)[\s,]+)?(?:doji[\s,]+)?(?:please\s+)?"
+    r"(?:stop\s+(?:watching(?:\s+and\s+taking\s+notes)?|taking\s+notes|course\s+notes)|"
+    r"(?:finish|end|done\s+with)\s+(?:watching|taking\s+notes|course\s+notes|the\s+notes|notes))[.!?]*$"
+)
+_WATCH_STATUS_RE = re.compile(
+    r"(?i)^(?:(?:hey|hi|hello|ok|okay)[\s,]+)?(?:doji[\s,]+)?(?:please\s+)?"
+    r"(?:watch\s+status|notes\s+status|how\s+(?:are|is)\s+(?:the\s+)?(?:course\s+)?notes(?:\s+going)?)[.!?]*$"
+)
+_WATCH_START_RE = re.compile(
+    r"(?i)^(?:(?:hey|hi|hello|ok|okay)[\s,]+)?(?:doji[\s,]+)?(?:please\s+)?(?:can\s+you\s+|could\s+you\s+|help\s+me\s+)?"
+    r"(?:(?:start\s+)?watch(?:ing)?(?:\s+(?:this|my|the))?(?:\s+(?:screen|course|video|lecture|lesson|window))?(?:\s+and\s+tak(?:e|ing)\s+notes)?|"
+    r"(?:start\s+)?tak(?:e|ing)\s+notes(?:\s+(?:on|of|for)\s+(?:this|my|the)\s+(?:course|video|lecture|lesson|screen|window)(?:\s+i(?:'m|\s+am)\s+watching)?)?)"
+    r"(?:\s+(?:and\s+)?(?:save(?:\s+(?:it|them|notes))?\s+)?(?:to|in|at)\s+(?P<path>[^\s,;]+))?[.!?]*$"
+)
+
+
+def parse_watch_command(prompt: str) -> tuple[str, dict[str, Any]] | None:
+    """Match natural course-watching commands ('watch this course and take notes', 'stop taking notes')."""
+    text = in_english(prompt or "").strip()
+    if not text:
+        return None
+    if _WATCH_STOP_RE.match(text):
+        return ("stop", {})
+    if _WATCH_STATUS_RE.match(text):
+        return ("status", {})
+    low = text.lower()
+    if ("note" in low or "watch" in low) and any(k in low for k in ("take notes", "taking notes", "start watching", "watch this", "watch my screen")):
+        m = _WATCH_START_RE.match(text)
+        if m:
+            path = (m.group("path") or "").strip().strip("\"'")
+            return ("start", {"outputPath": path} if path else {})
+    return None
 
 
 class AgentRouteService:
@@ -93,8 +126,10 @@ class AgentRouteService:
         fast_engine: FastEngine | None = None,
         files: FileKeeper | None = None,
         reads_plans: bool = False,
+        watcher: Any = None,
     ) -> None:
         self._desktop = desktop
+        self.watcher = watcher
         # Stop, pause and the user taking over (run_gate.py).
         self.gate = desktop.gate if isinstance(getattr(desktop, "gate", None), RunGate) else RunGate()
         self._settings = settings_store
@@ -192,7 +227,9 @@ class AgentRouteService:
         matched = self._skills.match(prompt) if (mode_override is None and prompt and not payload.get("contextId")) else None
         if matched is not None and matched.skill.pinned:
             return "learned"
-        if mode_override is None and prompt and self._heuristic.can_handle_fast_path(prompt):
+        if mode_override is None and prompt and (
+            self._heuristic.can_handle_fast_path(prompt) or (self.watcher is not None and parse_watch_command(prompt) is not None)
+        ):
             return "instant"
         if matched is not None and not needs_the_user(prompt):
             return "learned"
@@ -884,6 +921,29 @@ class AgentRouteService:
         attended = not payload.get("unattended") and not about_this
         if attended and _UNDO_RE.match(in_english(prompt)):
             return self.undo()
+        if attended and self.watcher is not None and (watch_cmd := parse_watch_command(prompt)) is not None:
+            action, args = watch_cmd
+            if action == "start":
+                res = self.watcher.start(window=payload.get("selectedWindow"), output_path=args.get("outputPath"))
+            elif action == "stop":
+                res = self.watcher.stop()
+            else:
+                snap = self.watcher.status()
+                if snap.get("active"):
+                    res = {**snap, "summary": f"Watching '{snap.get('title')}' ({snap.get('slideCount', 0)} slides, {snap.get('transcriptCount', 0)} transcript segments, saving to {snap.get('outputPath')})."}
+                else:
+                    res = {**snap, "summary": "Doji isn't watching anything right now."}
+            return {
+                "contractVersion": CONTRACT_VERSION,
+                "ok": bool(res.get("ok", True)),
+                "status": "completed" if res.get("ok", True) else "failed",
+                "summary": str(res.get("summary") or ""),
+                "tier": "instant",
+                "steps": [],
+                "warnings": [],
+                "suggestedActions": [],
+                "watch": res,
+            }
         means, waiting = self._meaning(prompt) if attended else ("", None)
         if means == "stop":
             return self._plan_reply(True, self.cancel()["summary"], status="stopped")

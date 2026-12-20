@@ -342,6 +342,16 @@ class SpeechInput:
         command = self._command()
         return os.access(command[0], os.X_OK) and Path(command[3]).is_file()
 
+    def transcribe_pcm(self, pcm: bytes) -> str:
+        """Transcribe 16 kHz mono s16le PCM through the existing local Whisper worker."""
+        if not pcm or not self.installed():
+            return ""
+        try:
+            answer = self._worker.hear(pcm, self.languages())
+            return str(answer.get("text") or "").strip()
+        except WorkerGone:
+            return ""
+
     def _opens(self) -> tuple[str, Callable[[], Microphone]] | None:
         """What records here, by name, and how to start it."""
         if self._microphone is not None:
