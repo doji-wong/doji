@@ -3,9 +3,9 @@ window.DOJI_DOCS = {
   title: 'Doji Docs',
   cover: 'How to install, understand, and safely run **Doji** on **Omarchy Linux** and **macOS 14+** with your own LLM or coding agent.',
   author: {
-    name: 'Doji',
-    label: 'github.com/doji-wong/doji',
-    url: 'https://github.com/doji-wong/doji',
+    name: 'Built by Vin Baldove',
+    label: 'vinbaldove.online',
+    url: 'https://vinbaldove.online',
     photo: 'assets/doji.png',
   },
   thanks: {

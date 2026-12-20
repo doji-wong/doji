@@ -127,8 +127,8 @@ Give Claude Code, Codex, OpenCode, or Antigravity direct desktop tools (`observe
 One local Python daemon (`127.0.0.1:4747`, per-run Bearer token) powers both platforms. Native OS bridges handle windows, screenshots, accessibility trees, and virtual input.
 
 ```mermaid
-flowchart LR
-  User["Voice (Whisper) · Hotkey · Text · MCP"] --> Daemon["doji_linux Daemon"]
+flowchart TD
+  User["Voice (Whisper) · Hotkey · Text · MCP"] --> Daemon["Shared Python Core (127.0.0.1:4747)"]
   Daemon --> Router["Classifier & Skill Memory"]
   Router -- "~0.3 ms instant / ~5 ms skill" --> Gate
   Router -- "visual task" --> Fast["Fast Screen Engine\n(persistent app-server)"]

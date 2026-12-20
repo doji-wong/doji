@@ -4,12 +4,12 @@ window.VISUALS = {
     <svg class="ill" viewBox="0 0 640 240" role="img" aria-label="One Python core serving Omarchy Linux, macOS 14+, and Windows in progress">
       <!-- Top three OS cards -->
       <rect x="16" y="16" width="188" height="92" rx="16" fill="#fff" stroke="#d2d2d7" stroke-width="1.2"/>
-      <circle cx="38" cy="38" r="6" fill="#408FF4"/>
-      <text x="52" y="42" font-size="14" font-weight="600" fill="#1d1d1f">Omarchy Linux</text>
+      <circle cx="34" cy="38" r="5.5" fill="#408FF4"/>
+      <text x="45" y="42" font-size="13" font-weight="600" fill="#1d1d1f">Omarchy Linux</text>
       <text x="32" y="66" font-size="12" fill="#6e6e73">Hyprland · Quickshell QML</text>
       <text x="32" y="84" font-size="12" fill="#6e6e73">grim · AT-SPI · btrfs reflinks</text>
-      <rect x="132" y="28" width="60" height="20" rx="10" fill="#e8f2fe"/>
-      <text x="162" y="42" font-size="10.5" font-weight="600" fill="#2573d9" text-anchor="middle">Ready</text>
+      <rect x="148" y="28" width="46" height="20" rx="10" fill="#e8f2fe"/>
+      <text x="171" y="42" font-size="10.5" font-weight="600" fill="#2573d9" text-anchor="middle">Ready</text>
 
       <rect x="226" y="16" width="188" height="92" rx="16" fill="#fff" stroke="#d2d2d7" stroke-width="1.2"/>
       <circle cx="248" cy="38" r="6" fill="#408FF4"/>
