@@ -690,6 +690,7 @@ class TestRepetitiveSpeedups(unittest.TestCase):
 
         # Vague requests and bare greetings must still defer to the agent.
         self.assertIsNone(parse_single_command("open youtube and play my favorite music"))
+        self.assertIsNone(parse_single_command("play the first video on youtube"))
         self.assertIsNone(parse_single_command("hi"))
 
     def test_hyprland_open_or_activate_detects_new_window_with_different_class(self) -> None:
