@@ -8,9 +8,9 @@ import ScreenCaptureKit
 @_silgen_name("_AXUIElementGetWindow") private func windowNumber(_ element: AXUIElement, _ number: UnsafeMutablePointer<CGWindowID>) -> AXError
 
 extension AXUIElement {
-    static func app(_ pid: pid_t) -> AXUIElement {
+    static func app(_ pid: pid_t, timeout: Float = 0.5) -> AXUIElement {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.5)   // an app that hangs must not take Doji along
+        AXUIElementSetMessagingTimeout(app, timeout)   // an app that hangs must not take Doji along
         return app
     }
     func get(_ name: String) -> CFTypeRef? {
@@ -95,21 +95,48 @@ final class WindowList: @unchecked Sendable {
     private static func box(_ one: [String: Any]) -> CGRect { (one[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero }
     private static func seen(_ one: [String: Any]) -> Bool { ((one[kCGWindowAlpha as String] as? Double) ?? 1) > 0.05 }
 
+    /// PIDs that have at least one normal/floating window anywhere (including minimized/hidden), so 0-window apps need no AX IPC.
+    private static func windowOwners() -> Set<pid_t> {
+        let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var pids: Set<pid_t> = []
+        for one in all {
+            let lvl = level(one), pid = owner(one)
+            if pid != mine, lvl >= 0, lvl <= 8, box(one).width > 1, box(one).height > 1 {
+                pids.insert(pid)
+            }
+        }
+        return pids
+    }
+
+    /// Windows and menus from a single on-screen WindowServer snapshot.
+    func snapshot() -> [String: Any] {
+        let raw = Self.shown()
+        return ["windows": list(from: raw), "menus": menus(from: raw)]
+    }
+
     /// Every window of the user's apps on this Space, and the minimized ones. macOS tells nobody about other Spaces.
     func list() -> [[String: Any]] {
-        let order = Self.shown().filter { Self.level($0) == 0 && Self.owner($0) != Self.mine && Self.seen($0) }
+        list(from: Self.shown())
+    }
+
+    private func list(from raw: [[String: Any]]) -> [[String: Any]] {
+        let order = raw.filter { Self.level($0) == 0 && Self.owner($0) != Self.mine && Self.seen($0) }
         let place = Dictionary(order.enumerated().map { (Self.number($1), $0) }, uniquingKeysWith: { one, _ in one })
         let owners = Set(order.map(Self.owner))
-        let apps = NSWorkspace.shared.runningApplications.filter {
-            $0.processIdentifier != Self.mine && ($0.activationPolicy == .regular || owners.contains($0.processIdentifier))
-        }
+        let anyOwners = Self.windowOwners()
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            let pid = $0.processIdentifier
+            return pid != Self.mine && (owners.contains(pid) || pid == front || ($0.activationPolicy == .regular && anyOwners.contains(pid)))
+        }
         var found = [[[String: Any]]](repeating: [], count: apps.count), elements: [CGWindowID: AXUIElement] = [:]
         let adding = NSLock()
         DispatchQueue.concurrentPerform(iterations: apps.count) { i in
-            let app = apps[i], element = AXUIElement.app(app.processIdentifier)
+            let app = apps[i], pid = app.processIdentifier
+            let onScreen = owners.contains(pid) || pid == front
+            let element = AXUIElement.app(pid, timeout: onScreen ? 0.5 : 0.15)
             let windows = element.get(kAXWindowsAttribute) as? [AXUIElement] ?? []
-            let focused = app.processIdentifier == front ? (element.element(kAXFocusedWindowAttribute) ?? element.element(kAXMainWindowAttribute))?.number ?? 0 : 0
+            let focused = pid == front ? (element.element(kAXFocusedWindowAttribute) ?? element.element(kAXMainWindowAttribute))?.number ?? 0 : 0
             let named = Self.name(app), file = app.bundleURL?.deletingPathExtension().lastPathComponent ?? named
             var mine: [[String: Any]] = [], its: [(CGWindowID, AXUIElement)] = []
             for window in windows {
@@ -118,15 +145,15 @@ final class WindowList: @unchecked Sendable {
                 guard id != 0, a.string(kAXRoleAttribute) == kAXWindowRole, let box = a.frame, box.width > 1, box.height > 1 else { continue }
                 let small = a.yes(kAXMinimizedAttribute) || app.isHidden
                 its.append((id, window))
-                mine.append(Self.describe(id, app.processIdentifier, named, file, a.string(kAXTitleAttribute), box, visible: place[id] != nil && !small, small: small,
+                mine.append(Self.describe(id, pid, named, file, a.string(kAXTitleAttribute), box, visible: place[id] != nil && !small, small: small,
                                           full: a.yes("AXFullScreen"), z: place[id] ?? 9000 + i, focused: id == focused))
             }
             // Some apps tell nothing about their windows. They are still there.
-            for one in order where Self.owner(one) == app.processIdentifier && !its.contains(where: { $0.0 == Self.number(one) }) {
+            for one in order where Self.owner(one) == pid && !its.contains(where: { $0.0 == Self.number(one) }) {
                 let box = Self.box(one)
                 guard app.activationPolicy == .regular, box.width > 80, box.height > 80 else { continue }
                 let id = Self.number(one)
-                mine.append(Self.describe(id, app.processIdentifier, named, file, one[kCGWindowName as String] as? String ?? "", box, visible: true, small: false,
+                mine.append(Self.describe(id, pid, named, file, one[kCGWindowName as String] as? String ?? "", box, visible: true, small: false,
                                           full: false, z: place[id] ?? 9000, focused: id == focused))
             }
             adding.lock()
@@ -158,7 +185,11 @@ final class WindowList: @unchecked Sendable {
 
     /// Open menus, Spotlight, and macOS asking for a password: above the windows, and no window themselves.
     func menus() -> [String] {
-        Self.shown().compactMap { one in
+        menus(from: Self.shown())
+    }
+
+    private func menus(from raw: [[String: Any]]) -> [String] {
+        raw.compactMap { one in
             guard Self.owner(one) != Self.mine, Self.seen(one), Self.box(one).width > 20, Self.box(one).height > 20 else { return nil }
             let owner = one[kCGWindowOwnerName as String] as? String ?? ""
             if ["SecurityAgent", "coreautha", "LocalAuthenticationRemoteService", "universalAccessAuthWarn"].contains(owner) { return "askpass " + owner }
@@ -237,7 +268,8 @@ final class Camera: @unchecked Sendable {
     private let lock = NSLock()
     private var stuck = false
     private var cachedArea: (content: SCShareableContent, at: Date)?
-    private static let areaCacheTTL: TimeInterval = 5.0
+    private var cachedWindows: (content: SCShareableContent, at: Date)?
+    private static let contentCacheTTL: TimeInterval = 5.0
 
     func take(_ a: [String: Any]) throws -> [String: Any] {
         let box = a.box, scale = a.number("scale"), id = a.id("window"), path = a.text("path")
@@ -300,14 +332,37 @@ final class Camera: @unchecked Sendable {
         return how
     }
 
-    private func window(_ id: CGWindowID, _ wide: Int, _ high: Int) async throws -> CGImage {
+    private func windowContent(fresh: Bool) async throws -> SCShareableContent {
+        if !fresh, let entry = lock.withLock({ cachedWindows }), Date().timeIntervalSince(entry.at) < Self.contentCacheTTL {
+            return entry.content
+        }
         let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        guard let window = all.windows.first(where: { $0.windowID == id }) else { throw No("That window can't be pictured.") }
-        return try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: how(wide, high))
+        lock.withLock { cachedWindows = (all, Date()) }
+        return all
+    }
+
+    private func window(_ id: CGWindowID, _ wide: Int, _ high: Int, fresh: Bool = false) async throws -> CGImage {
+        let all = try await windowContent(fresh: fresh)
+        guard let target = all.windows.first(where: { $0.windowID == id }) else {
+            if !fresh {
+                lock.withLock { cachedWindows = nil }
+                return try await window(id, wide, high, fresh: true)
+            }
+            throw No("That window can't be pictured.")
+        }
+        do {
+            return try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: how(wide, high))
+        } catch {
+            if !fresh {
+                lock.withLock { cachedWindows = nil }
+                return try await window(id, wide, high, fresh: true)
+            }
+            throw error
+        }
     }
 
     private func areaContent(fresh: Bool) async throws -> SCShareableContent {
-        if !fresh, let entry = lock.withLock({ cachedArea }), Date().timeIntervalSince(entry.at) < Self.areaCacheTTL {
+        if !fresh, let entry = lock.withLock({ cachedArea }), Date().timeIntervalSince(entry.at) < Self.contentCacheTTL {
             return entry.content
         }
         let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)

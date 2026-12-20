@@ -116,7 +116,7 @@ final class Desk: @unchecked Sendable {
     func act(_ what: String, _ a: [String: Any]) -> [String: Any] {
         do {
             switch what {
-            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures, "microphone": Microphone.allowed == .authorized, "nativeMotion": true]
+            case "allowed": return ["control": Allowed.control, "pictures": Allowed.pictures, "microphone": Microphone.allowed == .authorized, "nativeMotion": true, "nativeTyping": true]
             case "screens": return ["screens": Screens.all(), "locked": Screens.locked]
             case "pointer":
                 let at = CGEvent(source: nil)?.location ?? .zero
@@ -141,7 +141,7 @@ final class Desk: @unchecked Sendable {
             }
             guard Allowed.control else { throw No(words.t("mac.noControl")) }
             switch what {
-            case "windows": return ["windows": windows.list(), "menus": windows.menus()]
+            case "windows": return windows.snapshot()
             case "focus": try windows.focus(a.id("window"))
             case "place": try windows.place(a.id("window"), a.box)
             case "close": try windows.close(a.id("window"))
@@ -169,6 +169,7 @@ final class Desk: @unchecked Sendable {
             case "scroll": try hands.scroll(right: Int(a.number("right")), down: Int(a.number("down")))
             case "key": try hands.key(a.text("key"), a["with"] as? [String] ?? [])
             case "type": hands.type(a.text("text"))
+            case "typeBatch": hands.typeBatch(a["pieces"] as? [String] ?? [], delayMs: Int(a.number("delayMs")))
             case "insert": return ["ok": elements.insert(a.text("text"))]
             case "media": hands.media(a.text("key"))
             default: throw No("Doji's app doesn't know “\(what)”.")

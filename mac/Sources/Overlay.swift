@@ -10,6 +10,7 @@ import SwiftUI
     private let arrow = CALayer(), edge = CALayer(), ring = CAShapeLayer(), frame = CALayer()
     private var resting: Timer?, closing: Timer?, following: Timer?
     private var shape = ""
+    private var edges: [String: CGImage] = [:]
     private let guide = Guide(), dog: NSView, label: NSHostingView<GuideWords>
     private var away = false          // the dog isn't at its own place
     private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
@@ -82,7 +83,17 @@ import SwiftUI
             if now != shape {
                 shape = now
                 let size = cursor.image.size
-                edge.contents = Self.around(cursor)
+                let outline: CGImage?
+                if let cached = edges[now] {
+                    outline = cached
+                } else if let built = Self.around(cursor) {
+                    if edges.count >= 24 { edges.removeAll(keepingCapacity: true) }
+                    edges[now] = built
+                    outline = built
+                } else {
+                    outline = nil
+                }
+                edge.contents = outline
                 edge.frame = CGRect(x: -cursor.hotSpot.x - Self.wide, y: -cursor.hotSpot.y - Self.wide, width: size.width + 2 * Self.wide, height: size.height + 2 * Self.wide)
             }
             arrow.position = CGPoint(x: at.x - panel.frame.minX, y: panel.frame.maxY - at.y)

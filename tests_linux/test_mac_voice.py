@@ -233,6 +233,101 @@ exit 0
         self.assertFalse(other.status()["ready"])
         self.assertFalse(other.speak("Done.", engine="system"))
 
+    def test_piper_neural_voice_takes_priority_over_system_say_on_mac(self) -> None:
+        py = self.dir / "venv" / "bin" / "python3"
+        py.parent.mkdir(parents=True)
+        py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        py.chmod(0o755)
+        (self.dir / "venv" / "lib" / "python3.12" / "site-packages" / "piper").mkdir(parents=True)
+        model = self.dir / "voices" / "piper" / "en_US-lessac-medium.onnx"
+        model.parent.mkdir(parents=True)
+        model.write_bytes(b"fake-onnx")
+        with patch.object(tts, "IS_MAC", True), patch.object(
+            tts.shutil, "which", side_effect=lambda name: "/usr/bin/afplay" if name == "afplay" else None
+        ):
+            status = self.speech.status()
+        self.assertTrue(status["ready"])
+        self.assertEqual(status["activeEngine"], "piper")
+        self.assertEqual(status["audioPlayer"], "afplay")
+        self.assertTrue(status["system"])
+        self.assertEqual(status["piperVoices"], ["en_US-lessac-medium"])
+
+    def test_setup_tts_script_discovers_macos_python_312_and_skips_incompatible(self) -> None:
+        import shutil
+        import subprocess
+        import sys
+
+        src_script = Path(__file__).resolve().parents[1] / "script" / "setup_tts.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            script = tmp_path / "app" / "core" / "script" / "setup_tts.sh"
+            script.parent.mkdir(parents=True)
+            shutil.copy2(src_script, script)
+
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            # Helper script: runs real python3 with a spoofed sys.version_info when checking version bounds.
+            def make_fake_python(path: Path, major: int, minor: int) -> None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    "#!/bin/sh\n"
+                    f"exec \"{sys.executable}\" -c "
+                    f"'import sys; sys.version_info = ({major}, {minor}, 0); exec(sys.argv[1])' \"$2\"\n",
+                    encoding="utf-8",
+                )
+                path.chmod(0o755)
+
+            make_fake_python(bin_dir / "python3", 3, 9)  # stock macOS Python 3.9: too old
+            bundled_py = tmp_path / "app" / "python" / "bin" / "python3"
+            make_fake_python(bundled_py, 3, 14)  # Python 3.14: no onnxruntime macOS x86_64 wheels
+
+            xdg_data = tmp_path / "share"
+            cached_py = xdg_data / "doji" / "install" / "python" / "bin" / "python3"
+            make_fake_python(cached_py, 3, 12)  # install_mac.sh standalone Python 3.12
+
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "XDG_DATA_HOME": str(xdg_data),
+            }
+            # 1) Skips bundled 3.14 and picks cached 3.12.
+            res_cached = subprocess.run(
+                ["/bin/bash", "-c", f'source "{script}" && pick_python'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res_cached.returncode, 0, res_cached.stderr)
+            self.assertEqual(res_cached.stdout.strip(), str(cached_py))
+
+            # 2) Bundled 3.12 takes priority over cached 3.12.
+            make_fake_python(bundled_py, 3, 12)
+            res_bundled = subprocess.run(
+                ["/bin/bash", "-c", f'source "{script}" && pick_python'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res_bundled.returncode, 0, res_bundled.stderr)
+            self.assertEqual(res_bundled.stdout.strip(), str(bundled_py))
+
+            # 3) Without compatible 3.10-3.13 Python, both 3.9 and 3.14 are rejected.
+            make_fake_python(bundled_py, 3, 14)
+            cached_py.unlink()
+            res_old = subprocess.run(
+                ["/bin/bash", "-c", f'source "{script}" && PATH="{bin_dir}" pick_python'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertNotEqual(res_old.returncode, 0)
+
 
 class SoundTests(Base):
     def test_the_app_plays_them(self) -> None:

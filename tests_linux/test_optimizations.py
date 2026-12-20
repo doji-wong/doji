@@ -398,6 +398,58 @@ class TestWarmAgyWorker(unittest.TestCase):
         self.assertEqual(len(app.did("drag")), 1)
         self.assertEqual((app.did("drag")[0]["fromX"], app.did("drag")[0]["toX"]), (100.0, 300.0))
 
+    def test_mac_hands_batches_typing_when_native_typing_supported(self) -> None:
+        from doji_linux.mac.hands import MacHands
+        from .fake_mac_app import FakeMacApp
+
+        app = FakeMacApp()
+        self.addCleanup(app.close)
+        app.allowed = {"control": True, "pictures": True, "nativeMotion": True, "nativeTyping": True}
+        hands = MacHands(app.line)
+        hands._sleep = lambda _s: None
+
+        # Fast mode: 45-char URL sent in 1-2 batched IPC calls instead of 45 per-character round-trips.
+        url = "https://en.wikipedia.org/wiki/Calm_technology"
+        ok, _, _ = hands.type_text(url, human=False)
+        self.assertTrue(ok)
+        self.assertEqual(app.did("type"), [])
+        batches = app.did("typeBatch")
+        self.assertGreaterEqual(len(batches), 1)
+        self.assertLessEqual(len(batches), 2)
+        self.assertEqual("".join(p for b in batches for p in b["pieces"]), url)
+        self.assertEqual(batches[0]["delayMs"], 0)
+
+        # Grapheme clusters stay intact as single pieces inside a batch.
+        app.done.clear()
+        text = "e\u0301 Magandang 👩‍💻!"
+        ok_g, _, _ = hands.type_text(text, human=False)
+        self.assertTrue(ok_g)
+        self.assertEqual(app.did("type"), [])
+        pieces = [p for b in app.did("typeBatch") for p in b["pieces"]]
+        self.assertIn("e\u0301", pieces)
+        self.assertIn("👩‍💻", pieces)
+        self.assertEqual("".join(pieces), text)
+
+        # End-user mode chunks typing so stopping midway halts after the first chunk.
+        app.done.clear()
+        allowed_checks = iter([True, True, False])
+        hands.keep_going = lambda: next(allowed_checks, False)
+        ok_stop, _, _ = hands.type_text("this sentence should stop midway cleanly", char_delay_ms=15, human=True)
+        self.assertFalse(ok_stop)
+        sent = "".join(p for b in app.did("typeBatch") for p in b["pieces"])
+        self.assertTrue(0 < len(sent) < len("this sentence should stop midway cleanly"))
+        self.assertEqual(app.did("typeBatch")[0]["delayMs"], 15)
+
+        # Legacy Mac app without nativeTyping falls back to per-character "type".
+        legacy = FakeMacApp()
+        self.addCleanup(legacy.close)
+        legacy_hands = MacHands(legacy.line)
+        legacy_hands._sleep = lambda _s: None
+        ok_leg, _, _ = legacy_hands.type_text("hello", human=False)
+        self.assertTrue(ok_leg)
+        self.assertEqual(legacy.did("typeBatch"), [])
+        self.assertEqual(legacy.typed, "hello")
+
 
 class TestSkillMemoryAndOffline(unittest.TestCase):
     def test_learns_from_curl_and_generalizes_template(self) -> None:
