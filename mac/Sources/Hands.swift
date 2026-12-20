@@ -189,6 +189,27 @@ final class Hands: @unchecked Sendable {
         }
     }
 
+    /// Multiple grapheme clusters in one IPC call, deadline-paced when `delayMs > 0`.
+    func typeBatch(_ pieces: [String], delayMs: Int) {
+        let nonEmpty = pieces.filter { !$0.isEmpty }
+        guard !nonEmpty.isEmpty else { return }
+        let clamped = max(0, min(200, delayMs))
+        let delaySec = Double(clamped) / 1000.0
+        let t0 = ProcessInfo.processInfo.systemUptime
+        for (i, piece) in nonEmpty.enumerated() {
+            type(piece)
+            if i + 1 < nonEmpty.count {
+                if clamped > 0 {
+                    let target = t0 + Double(i + 1) * delaySec
+                    let rem = target - ProcessInfo.processInfo.systemUptime
+                    if rem > 0.001 { usleep(UInt32(rem * 1_000_000)) }
+                } else {
+                    usleep(800)
+                }
+            }
+        }
+    }
+
     func media(_ name: String) {
         guard let key = Self.media[name] else { return }
         onMain {

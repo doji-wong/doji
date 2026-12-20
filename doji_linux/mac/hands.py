@@ -50,6 +50,7 @@ class _Device:
         self._line = line
         self._looked: tuple[bool, float] = (False, float("-inf"))
         self.native_motion: bool = False
+        self.native_typing: bool = False
 
     def available(self) -> bool:
         now = time.monotonic()
@@ -58,6 +59,7 @@ class _Device:
                 said = self._line.ask("allowed")
                 self._looked = (bool(said.get("control")), now)
                 self.native_motion = bool(said.get("nativeMotion"))
+                self.native_typing = bool(said.get("nativeTyping"))
             except AppError:
                 self._looked = (False, now)
         return self._looked[0]
@@ -112,6 +114,12 @@ class _Keys(_Device):
         return done + self._keys(text[done:], delay, keep_going)
 
     def _keys(self, text: str, delay: float, keep_going: Callable[[], bool] | None) -> int:
+        if not text:
+            return 0
+        if self.native_typing:
+            pieces = list(letters(text))
+            if len(pieces) > 1:
+                return self._keys_batch(pieces, delay, keep_going)
         done = 0
         for piece in letters(text):
             if keep_going is not None and not keep_going():
@@ -119,6 +127,24 @@ class _Keys(_Device):
             self._do("type", text=piece)
             done += len(piece)
             if delay > 0:
+                time.sleep(delay)
+        return done
+
+    def _keys_batch(self, pieces: list[str], delay: float, keep_going: Callable[[], bool] | None) -> int:
+        delay_ms = max(0, int(round(delay * 1000.0)))
+        chunk_size = 32 if delay_ms == 0 else max(4, min(16, int(120 / max(1, delay_ms))))
+        done = 0
+        for start in range(0, len(pieces), chunk_size):
+            if keep_going is not None and not keep_going():
+                return done
+            chunk = pieces[start : start + chunk_size]
+            timeout = max(5.0, (len(chunk) * max(1, delay_ms)) / 1000.0 + 3.0)
+            try:
+                self._line.ask("typeBatch", timeout=timeout, pieces=chunk, delayMs=delay_ms)
+            except AppError as exc:
+                raise self.unavailable(str(exc)) from exc
+            done += sum(len(p) for p in chunk)
+            if delay > 0 and start + chunk_size < len(pieces):
                 time.sleep(delay)
         return done
 

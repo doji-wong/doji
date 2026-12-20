@@ -62,7 +62,13 @@ class FakeMacApp:
 
     @property
     def typed(self) -> str:
-        return "".join(d["text"] for d in self.did("type"))
+        parts: list[str] = []
+        for d in self.done:
+            if d["do"] == "type":
+                parts.append(d["text"])
+            elif d["do"] == "typeBatch":
+                parts.extend(d.get("pieces") or [])
+        return "".join(parts)
 
     @property
     def keys(self) -> list[str]:
