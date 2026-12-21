@@ -219,12 +219,16 @@ class MacHands(LinuxInputBackend):
         hold_before_ms: int = 60,
         hold_after_ms: int = 40,
         on_step: Callable[[float, float], None] | None = None,
+        on_drag_start: Callable[[float, float], None] | None = None,
+        on_drag_step: Callable[[float, float], None] | None = None,
     ) -> tuple[bool, str, str]:
         pointer = self._pointer
-        if on_step is None and self._has_virtual_pointer() and getattr(pointer, "native_motion", False):
+        if on_step is None and on_drag_step is None and self._has_virtual_pointer() and getattr(pointer, "native_motion", False):
             if not self._may_go_on():
                 return False, "pointer_drag_stopped", STOPPED_HALFWAY
             dur = max(80, min(3000, int(duration_ms)))
+            if on_drag_start is not None:
+                on_drag_start(from_x, from_y)
             try:
                 self._line.ask(
                     "drag",
@@ -257,6 +261,8 @@ class MacHands(LinuxInputBackend):
             hold_before_ms=hold_before_ms,
             hold_after_ms=hold_after_ms,
             on_step=on_step,
+            on_drag_start=on_drag_start,
+            on_drag_step=on_drag_step,
         )
 
     def _run_ydotool(self, args: list[str], env: dict[str, str], timeout: float = 3.0) -> subprocess.CompletedProcess:

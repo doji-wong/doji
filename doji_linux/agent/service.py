@@ -88,8 +88,8 @@ _WATCH_STATUS_RE = re.compile(
 )
 _WATCH_START_RE = re.compile(
     r"(?i)^(?:(?:hey|hi|hello|ok|okay)[\s,]+)?(?:doji[\s,]+)?(?:please\s+)?(?:can\s+you\s+|could\s+you\s+|help\s+me\s+)?"
-    r"(?:(?:start\s+)?watch(?:ing)?(?:\s+(?:this|my|the))?(?:\s+(?:screen|course|video|lecture|lesson|window))?(?:\s+and\s+tak(?:e|ing)\s+notes)?|"
-    r"(?:start\s+)?tak(?:e|ing)\s+notes(?:\s+(?:on|of|for)\s+(?:this|my|the)\s+(?:course|video|lecture|lesson|screen|window)(?:\s+i(?:'m|\s+am)\s+watching)?)?)"
+    r"(?:(?:start\s+)?watch(?:ing)?(?:\s+(?:this|my|the))?(?:\s+(?:youtube\s+)?(?:screen|course|video|lecture|lesson|window))?(?:\s+with\s+me)?(?:\s+and\s+tak(?:e|ing)(?:\s+down)?\s+notes)?|"
+    r"(?:start\s+)?tak(?:e|ing)(?:\s+down)?\s+notes(?:\s+(?:with\s+me|(?:on|of|for)\s+(?:this|my|the)\s+(?:youtube\s+)?(?:course|video|lecture|lesson|screen|window)(?:\s+i(?:'m|\s+am)\s+watching)?))?)"
     r"(?:\s+(?P<silent>silently|slides\s+only|without\s+audio))?"
     r"(?:\s+(?:and\s+)?(?:save(?:\s+(?:it|them|notes))?\s+)?(?:to|in|at)\s+(?P<path>[^\s,;]+))?[.!?]*$"
 )
@@ -106,7 +106,8 @@ def parse_watch_command(prompt: str) -> tuple[str, dict[str, Any]] | None:
         return ("status", {})
     low = text.lower()
     if ("note" in low or "watch" in low) and any(
-        k in low for k in ("take notes", "taking notes", "start watching", "watch this", "watch my screen", "slides only")
+        k in low
+        for k in ("take notes", "take down notes", "taking notes", "taking down notes", "start watching", "watch this", "watch the", "watch my screen", "slides only")
     ):
         m = _WATCH_START_RE.match(text)
         if m:

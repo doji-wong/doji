@@ -800,8 +800,9 @@ class CodingAgentPlanner:
 
         # TOOLS.md already documents the HTTP fallback for every tier except 'answer'.
         base_url = self._base_url_provider()
+        text_only = bool(getattr(self._local, "text_only", False))
         http_block = ""
-        if include_http_hint and base_url and tier == "answer":
+        if include_http_hint and base_url and tier == "answer" and not text_only:
             http_block = (
                 f"If you need a desktop action and Doji's MCP tools are not loaded, POST JSON to "
                 f"{base_url}/v1/<action> (for example {base_url}/v1/open_app) with curl -K \"${{TMPDIR:-/tmp}}/doji/curl-auth\".\n"
@@ -816,7 +817,7 @@ class CodingAgentPlanner:
                 shot_path = str(screen["screenshotPath"])
 
         watch_block = ""
-        if callable(self.watch_context_provider):
+        if callable(self.watch_context_provider) and not text_only:
             try:
                 watch_block = str(self.watch_context_provider() or "")
             except Exception:
@@ -895,10 +896,18 @@ class CodingAgentPlanner:
         cursor: dict[str, Any] | None = None,
         on_delta: Callable[[str], None] | None = None,
         screen_context: dict[str, Any] | None = None,
+        *,
+        tier_override: str | None = None,
+        text_only: bool = False,
     ) -> dict[str, Any]:
         # build_context_prompt reads this, so every agent backend gets the captured screen.
+        prev_tier = getattr(self._local, "tier_override", None)
+        prev_text_only = getattr(self._local, "text_only", False)
         self._local.screen_context = screen_context
         self._local.instead = None
+        if tier_override is not None:
+            self._local.tier_override = tier_override
+        self._local.text_only = bool(text_only)
         try:
             with self._desktop.privacy.for_model():
                 result = self._run(prompt, settings, selected_window, cursor, on_delta)
@@ -910,6 +919,9 @@ class CodingAgentPlanner:
                 return result
         finally:
             self._local.screen_context = self._local.instead = None
+            if tier_override is not None:
+                self._local.tier_override = prev_tier
+            self._local.text_only = prev_text_only
 
     def _run(
         self,
@@ -952,14 +964,16 @@ class CodingAgentPlanner:
 
         # A plan is made by whoever would do the work, so judge the task, not the planning prompt.
         task = getattr(self._local, "planned_task", None) or prompt
-        shown, game = asks_to_be_shown(task), asks_to_play(task) and not self._plan_only()
-        about_screen = shown or game or getattr(self._local, "screen_context", None) is not None
-        use_fast = self.uses_fast(task, tier, settings, about_screen=about_screen)
-        profile = tier_profile(tier, settings, on_screen=settings.screenEngine == "agent" and wants_screen(task, tier, about_screen=about_screen))
-        asked_by, its_model = self._who_asked(task)
+        text_only = bool(getattr(self._local, "text_only", False))
+        shown = False if text_only else asks_to_be_shown(task)
+        game = False if text_only else (asks_to_play(task) and not self._plan_only())
+        about_screen = False if text_only else (shown or game or getattr(self._local, "screen_context", None) is not None)
+        use_fast = False if text_only else self.uses_fast(task, tier, settings, about_screen=about_screen)
+        on_screen = False if text_only else wants_screen(task, tier, about_screen=about_screen)
+        profile = tier_profile(tier, settings, on_screen=settings.screenEngine == "agent" and on_screen)
+        asked_by, its_model = ("", "") if text_only else self._who_asked(task)
         if asked_by and asked_by != "fast":
             use_fast, profile = False, replace(profile, agent=asked_by, model=its_model)
-        on_screen = wants_screen(task, tier, about_screen=about_screen)
         note = moved_from = ""
         chosen = "codex" if use_fast else profile.agent
         if instead is not None:
@@ -1002,7 +1016,7 @@ class CodingAgentPlanner:
         warnings: list[str] = []
         # The cursor id is shared by every run from the panel, so runs get their own id: the same
         # one the gate uses, so that stopping a run by its id reaches both.
-        gate_run = self._gate.current() if self._gate is not None else None
+        gate_run = None if text_only else (self._gate.current() if self._gate is not None else None)
         if gate_run is not None:
             gate_run.can_look = True
             gate_run.guide, gate_run.sharing = guide, game
@@ -1020,7 +1034,7 @@ class CodingAgentPlanner:
         if note:
             bigger = replace(bigger, agent=profile.agent, model=plan_router.model_for(profile.agent, "task", settings))
         may_ask = instead is None and tier == "quick" and not on_screen and not self._read_only() and (profile.agent, profile.model) != (bigger.agent, bigger.model)
-        files = self._keep_files(task, tier, on_screen, use_fast, agent_id, settings)
+        files = None if text_only else self._keep_files(task, tier, on_screen, use_fast, agent_id, settings)
         self._begin_run_state(run_id, prompt=prompt, tier=tier)
 
         try:
@@ -1078,7 +1092,7 @@ class CodingAgentPlanner:
                     return {"instead": _Instead(bigger.agent, bigger.model, False, why, _done_so_far(steps), "task")}
                 summary = "This is too big for the model you chose for short jobs. Pick another one in the settings."
 
-            self._desktop.cursor.finish_run(cid, ok=True, summary=summary)
+            self._desktop.cursor.finish_run(cid, ok=True, summary="" if text_only else summary)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "ok": True,

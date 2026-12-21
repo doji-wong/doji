@@ -340,6 +340,51 @@ class DesktopService:
         frame = resolved["frameAppKit"]
         return frame["x"] + frame["width"] * 0.5, frame["y"] + frame["height"] * 0.5
 
+    def _real_cursor_or_center(self, resolved: dict[str, Any] | None) -> tuple[float, float]:
+        """Keep non-pointer overlay events anchored to the real mouse instead of detaching to window center."""
+        try:
+            pos = self.hyprland.cursor_position() or {}
+            if pos.get("x") is not None and pos.get("y") is not None:
+                return float(pos["x"]), float(pos["y"])
+        except Exception:
+            pass
+        return self._window_center(resolved)
+
+    def _is_native_input(self, method: str) -> bool:
+        """True when self.input.<method> is LinuxInputBackend or MacHands' real method (not a test override/fake)."""
+        fn = getattr(self.input, method, None)
+        return str(getattr(fn, "__qualname__", "")).startswith(("LinuxInputBackend.", "MacHands."))
+
+    def _step_cb(self, cursor_id: str, *, dragging: bool = False) -> Callable[[float, float], None] | None:
+        """Per-frame overlay tracking callback on Linux; None on macOS so native single-IPC Swift glides stay fast."""
+        if IS_MAC or getattr(getattr(self.input, "_pointer", None), "native_motion", False):
+            return None
+        return lambda px, py: self.cursor.pointer_step(cursor_id, px, py, dragging=dragging)
+
+    def _glide_pointer_live(
+        self,
+        cursor_id: str,
+        x: float,
+        y: float,
+        *,
+        duration_ms: int | None = None,
+        dragging: bool = False,
+    ) -> bool:
+        """Visibly glide the real pointer in end_user mode with pixel-locked blue overlay tracking."""
+        if not self._is_end_user_mode() or not self.input.pointer_available():
+            return False
+        move_fn = getattr(self.input, "move_to", None)
+        if not callable(move_fn):
+            return False
+        try:
+            if self._is_native_input("move_to"):
+                ok, _, _ = move_fn(x, y, duration_ms=duration_ms, on_step=self._step_cb(cursor_id, dragging=dragging))
+            else:
+                ok, _, _ = move_fn(x, y)
+            return bool(ok)
+        except Exception:
+            return False
+
     def _scroll_anchor(self, resolved: dict[str, Any]) -> tuple[float, float]:
         """Keep the cursor where it is when it already sits inside the window's content area; else use center."""
         frame = resolved["frameAppKit"]
@@ -452,6 +497,7 @@ class DesktopService:
         frame = resolved["frameAppKit"]
         anchor_x = frame["x"] + frame["width"] * 0.5
         anchor_y = frame["y"] + min(24.0, max(12.0, frame["height"] * 0.05))
+        self._glide_pointer_live(cursor_dto["id"], anchor_x, anchor_y)
         self.cursor.highlight(cursor_dto["id"], anchor_x, anchor_y, frame=frame, hold_seconds=hold_seconds)
 
         active_after = self.hyprland.active_window()
@@ -630,8 +676,25 @@ class DesktopService:
         if coordinate_space == "screen":
             if x is None or y is None:
                 raise ValueError("A screen click needs x and y.")
-            self.cursor.click(cursor_dto["id"], float(x), float(y), click_count=click_count)
-            ok, primitive, detail = self.input.click_at(float(x), float(y), click_count=click_count, mouse_button=mouse_button)
+            pressed = {"done": False}
+
+            def _on_press(px: float, py: float) -> None:
+                pressed["done"] = True
+                self.cursor.click(cursor_dto["id"], px, py, click_count=click_count)
+
+            if self._is_native_input("click_at"):
+                ok, primitive, detail = self.input.click_at(
+                    float(x),
+                    float(y),
+                    click_count=click_count,
+                    mouse_button=mouse_button,
+                    on_step=self._step_cb(cursor_dto["id"]),
+                    on_press=_on_press,
+                )
+            else:
+                ok, primitive, detail = self.input.click_at(float(x), float(y), click_count=click_count, mouse_button=mouse_button)
+            if not pressed["done"]:
+                self.cursor.click(cursor_dto["id"], float(x), float(y), click_count=click_count)
             return self._click_response(
                 ok=ok,
                 classification="success" if ok else "unsupported",
@@ -724,8 +787,25 @@ class DesktopService:
                     gx, gy = self.screenshot_point_to_global(resolved["windowID"], frame, float(x), float(y))
 
             self.hyprland.focus_window(resolved["windowID"])
-            self.cursor.click(cursor_dto["id"], gx, gy, click_count=click_count)
-            ok, primitive, detail = self.input.click_at(gx, gy, click_count=click_count, mouse_button=mouse_button)
+            pressed = {"done": False}
+
+            def _on_press_win(px: float, py: float) -> None:
+                pressed["done"] = True
+                self.cursor.click(cursor_dto["id"], px, py, click_count=click_count)
+
+            if self._is_native_input("click_at"):
+                ok, primitive, detail = self.input.click_at(
+                    gx,
+                    gy,
+                    click_count=click_count,
+                    mouse_button=mouse_button,
+                    on_step=self._step_cb(cursor_dto["id"]),
+                    on_press=_on_press_win,
+                )
+            else:
+                ok, primitive, detail = self.input.click_at(gx, gy, click_count=click_count, mouse_button=mouse_button)
+            if not pressed["done"]:
+                self.cursor.click(cursor_dto["id"], gx, gy, click_count=click_count)
             notes.append(f"{primitive}: {detail}")
             if not ok:
                 warnings.append(detail)
@@ -812,8 +892,11 @@ class DesktopService:
                 assert resolved is not None
                 self.hyprland.focus_window(resolved["windowID"])
                 cx, cy = self._scroll_anchor(resolved)
+            if self._is_native_input("scroll_at"):
+                ok, primitive, detail = self.input.scroll_at(cx, cy, direction=direction, pages=pages, on_step=self._step_cb(cursor_dto["id"]))
+            else:
+                ok, primitive, detail = self.input.scroll_at(cx, cy, direction=direction, pages=pages)
             self.cursor.scroll(cursor_dto["id"], cx, cy, direction=direction)
-            ok, primitive, detail = self.input.scroll_at(cx, cy, direction=direction, pages=pages)
             if not ok and direction.lower() in ("up", "down"):
                 # Keyboard fallback when there is no pointer to scroll with
                 key = "Page_Down" if direction.lower() == "down" else "Page_Up"
@@ -871,13 +954,16 @@ class DesktopService:
         with self._window_lock(resolved["windowID"] if resolved else ""):
             if needs_focus and resolved is not None:
                 self.hyprland.focus_window(resolved["windowID"])
-            tx, ty = self._window_center(resolved)
+            tx, ty = self._real_cursor_or_center(resolved)
             if element_index is not None and resolved is not None:
                 ef = self._element_frame(resolved, element_index)
                 if ef is not None:
                     tx = ef["x"] + ef["width"] * 0.5
                     ty = ef["y"] + ef["height"] * 0.5
-                    self.input.click_at(tx, ty, click_count=1)
+                    if self._is_native_input("click_at"):
+                        self.input.click_at(tx, ty, click_count=1, on_step=self._step_cb(cursor_dto["id"]))
+                    else:
+                        self.input.click_at(tx, ty, click_count=1)
             self.cursor.typing(cursor_dto["id"], tx, ty, text_length=len(text))
             ok, primitive, detail = self._type_into(resolved, text) if text or not submit else (True, "none", "")
             if ok and submit:
@@ -910,7 +996,7 @@ class DesktopService:
         with self._window_lock(resolved["windowID"] if resolved else ""):
             if needs_focus and resolved is not None:
                 self.hyprland.focus_window(resolved["windowID"])
-            kx, ky = self._window_center(resolved)
+            kx, ky = self._real_cursor_or_center(resolved)
             self.cursor.keycap(cursor_dto["id"], kx, ky, key=key)
             ok, primitive, detail = self.input.press_key(key)
             return {
@@ -984,8 +1070,11 @@ class DesktopService:
         """Smoothly move/hover the real mouse cursor to a target point without clicking."""
         cursor_dto = self.cursor.resolve_session(cursor)
         resolved, gx, gy = self._resolve_point(window_ref, element_index=element_index, x=x, y=y)
+        if self._is_native_input("move_to"):
+            ok, primitive, detail = self.input.move_to(gx, gy, on_step=self._step_cb(cursor_dto["id"]))
+        else:
+            ok, primitive, detail = self.input.move_to(gx, gy)
         self.cursor.emit("move_to", cursor_id=cursor_dto["id"], x=gx, y=gy, glyph="arrow", label="Moving mouse...")
-        ok, primitive, detail = self.input.move_to(gx, gy)
         return {
             "contractVersion": CONTRACT_VERSION,
             "ok": ok,
@@ -1019,16 +1108,38 @@ class DesktopService:
         def _do_drag() -> dict[str, Any]:
             if resolved is not None:
                 self.hyprland.focus_window(resolved["windowID"])
-            self.cursor.emit("move_to", cursor_id=cursor_dto["id"], x=sx, y=sy, glyph="arrow", label="Dragging...")
-            self.cursor.drag(cursor_dto["id"], ex, ey)
-            ok, primitive, detail = self.input.drag_pointer(
-                sx,
-                sy,
-                ex,
-                ey,
-                mouse_button=mouse_button,
-                duration_ms=duration_ms,
-            )
+            started = {"done": False}
+
+            def _on_drag_start(px: float, py: float) -> None:
+                started["done"] = True
+                self.cursor.drag(cursor_dto["id"], px, py)
+
+            if self._is_native_input("drag_pointer"):
+                ok, primitive, detail = self.input.drag_pointer(
+                    sx,
+                    sy,
+                    ex,
+                    ey,
+                    mouse_button=mouse_button,
+                    duration_ms=duration_ms,
+                    on_step=self._step_cb(cursor_dto["id"], dragging=False),
+                    on_drag_start=_on_drag_start,
+                    on_drag_step=self._step_cb(cursor_dto["id"], dragging=True),
+                )
+            else:
+                self.cursor.drag(cursor_dto["id"], ex, ey)
+                started["done"] = True
+                ok, primitive, detail = self.input.drag_pointer(
+                    sx,
+                    sy,
+                    ex,
+                    ey,
+                    mouse_button=mouse_button,
+                    duration_ms=duration_ms,
+                )
+            if not started["done"]:
+                self.cursor.drag(cursor_dto["id"], ex, ey)
+            self.cursor.pointer_step(cursor_dto["id"], ex, ey, dragging=False)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "ok": ok,
@@ -1066,8 +1177,12 @@ class DesktopService:
             resolved, gx, gy = self._resolve_point(window_ref, element_index=element_index, x=x, y=y)
             if resolved is not None:
                 self.hyprland.focus_window(resolved["windowID"])
-            self.cursor.emit("move_to", cursor_id=cursor_dto["id"], x=gx, y=gy, glyph="arrow", label="Holding mouse...")
-        ok, primitive, detail = self.input.mouse_down(gx, gy, mouse_button=mouse_button)
+        if self._is_native_input("mouse_down"):
+            ok, primitive, detail = self.input.mouse_down(gx, gy, mouse_button=mouse_button, on_step=self._step_cb(cursor_dto["id"]))
+        else:
+            ok, primitive, detail = self.input.mouse_down(gx, gy, mouse_button=mouse_button)
+        if gx is not None and gy is not None:
+            self.cursor.drag(cursor_dto["id"], gx, gy)
         return {
             "contractVersion": CONTRACT_VERSION,
             "ok": ok,
@@ -1096,8 +1211,12 @@ class DesktopService:
         gy: float | None = None
         if (window_ref or "").strip() or (x is not None and y is not None):
             resolved, gx, gy = self._resolve_point(window_ref, x=x, y=y)
-            self.cursor.emit("move_to", cursor_id=cursor_dto["id"], x=gx, y=gy, glyph="arrow", label="Releasing mouse...")
-        ok, primitive, detail = self.input.mouse_up(gx, gy, mouse_button=mouse_button)
+        if self._is_native_input("mouse_up"):
+            ok, primitive, detail = self.input.mouse_up(gx, gy, mouse_button=mouse_button, on_step=self._step_cb(cursor_dto["id"], dragging=True))
+        else:
+            ok, primitive, detail = self.input.mouse_up(gx, gy, mouse_button=mouse_button)
+        if gx is not None and gy is not None:
+            self.cursor.pointer_step(cursor_dto["id"], gx, gy, dragging=False)
         return {
             "contractVersion": CONTRACT_VERSION,
             "ok": ok,
@@ -1132,8 +1251,29 @@ class DesktopService:
         cursor_dto = self.cursor.resolve_session(cursor)
         resolved = self.hyprland.resolve_window(window_ref)
         with self._window_lock(resolved["windowID"]):
-            self.cursor.drag(cursor_dto["id"], to_x, to_y)
-            updated = self.hyprland.move_window(resolved["windowID"], to_x, to_y)
+            frame = resolved["frameAppKit"]
+            old_x, old_y = float(frame["x"]), float(frame["y"])
+            w = float(frame["width"])
+            grab_dx, grab_dy = w * 0.5, min(22.0, max(12.0, float(frame["height"]) * 0.05))
+            start_x, start_y = old_x + grab_dx, old_y + grab_dy
+            end_x, end_y = float(to_x) + grab_dx, float(to_y) + grab_dy
+            if self._is_end_user_mode() and self.input.pointer_available():
+                self._glide_pointer_live(cursor_dto["id"], start_x, start_y, duration_ms=140)
+                self.cursor.drag(cursor_dto["id"], start_x, start_y)
+                steps = 6
+                for i in range(1, steps):
+                    t = i / steps
+                    ease = 4.0 * t * t * t if t < 0.5 else 1.0 - ((-2.0 * t + 2.0) ** 3) / 2.0
+                    wx = old_x + (float(to_x) - old_x) * ease
+                    wy = old_y + (float(to_y) - old_y) * ease
+                    self.hyprland.move_window(resolved["windowID"], wx, wy)
+                    self._glide_pointer_live(cursor_dto["id"], wx + grab_dx, wy + grab_dy, duration_ms=28, dragging=True)
+                updated = self.hyprland.move_window(resolved["windowID"], to_x, to_y)
+                self._glide_pointer_live(cursor_dto["id"], end_x, end_y, duration_ms=32, dragging=True)
+                self.cursor.pointer_step(cursor_dto["id"], end_x, end_y, dragging=False)
+            else:
+                self.cursor.drag(cursor_dto["id"], end_x, end_y)
+                updated = self.hyprland.move_window(resolved["windowID"], to_x, to_y)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "ok": True,
@@ -1172,8 +1312,17 @@ class DesktopService:
             else:
                 new_w = max(200.0, to_x)
                 new_h = max(160.0, to_y)
-            self.cursor.drag(cursor_dto["id"], frame["x"] + new_w, frame["y"] + new_h)
-            updated = self.hyprland.resize_window(resolved["windowID"], new_w, new_h)
+            start_cx, start_cy = frame["x"] + frame["width"], frame["y"] + frame["height"]
+            end_cx, end_cy = frame["x"] + new_w, frame["y"] + new_h
+            if self._is_end_user_mode() and self.input.pointer_available():
+                self._glide_pointer_live(cursor_dto["id"], start_cx, start_cy, duration_ms=130)
+                self.cursor.drag(cursor_dto["id"], start_cx, start_cy)
+                updated = self.hyprland.resize_window(resolved["windowID"], new_w, new_h)
+                self._glide_pointer_live(cursor_dto["id"], end_cx, end_cy, duration_ms=140, dragging=True)
+                self.cursor.pointer_step(cursor_dto["id"], end_cx, end_cy, dragging=False)
+            else:
+                self.cursor.drag(cursor_dto["id"], end_cx, end_cy)
+                updated = self.hyprland.resize_window(resolved["windowID"], new_w, new_h)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "ok": True,
@@ -1197,8 +1346,18 @@ class DesktopService:
         cursor_dto = self.cursor.resolve_session(cursor)
         resolved = self.hyprland.resolve_window(window_ref)
         with self._window_lock(resolved["windowID"]):
-            self.cursor.drag(cursor_dto["id"], x + width * 0.5, y + 20.0)
-            updated = self.hyprland.set_window_frame(resolved["windowID"], x, y, width, height)
+            frame = resolved["frameAppKit"]
+            old_cx, old_cy = frame["x"] + frame["width"] * 0.5, frame["y"] + 20.0
+            new_cx, new_cy = x + width * 0.5, y + 20.0
+            if self._is_end_user_mode() and self.input.pointer_available():
+                self._glide_pointer_live(cursor_dto["id"], old_cx, old_cy, duration_ms=120)
+                self.cursor.drag(cursor_dto["id"], old_cx, old_cy)
+                updated = self.hyprland.set_window_frame(resolved["windowID"], x, y, width, height)
+                self._glide_pointer_live(cursor_dto["id"], new_cx, new_cy, duration_ms=140, dragging=True)
+                self.cursor.pointer_step(cursor_dto["id"], new_cx, new_cy, dragging=False)
+            else:
+                self.cursor.drag(cursor_dto["id"], new_cx, new_cy)
+                updated = self.hyprland.set_window_frame(resolved["windowID"], x, y, width, height)
             return {
                 "contractVersion": CONTRACT_VERSION,
                 "ok": True,
@@ -1345,6 +1504,13 @@ class DesktopService:
                     "url": dest,
                     "newTab": True,
                 }
+            # In end_user mode, visibly glide the blue cursor into the browser's address-bar area first.
+            frame = windows[0].get("frameAppKit") or {}
+            if frame.get("width") and frame.get("height"):
+                cid = self.cursor.resolve_session(cursor)["id"]
+                bar_x = float(frame["x"]) + float(frame["width"]) * 0.45
+                bar_y = float(frame["y"]) + min(52.0, max(24.0, float(frame["height"]) * 0.07))
+                self._glide_pointer_live(cid, bar_x, bar_y, duration_ms=130)
             if new_tab:
                 self.press_key(wid, "ctrl+t", cursor=cursor)
                 time.sleep(0.08)
@@ -1398,6 +1564,19 @@ class DesktopService:
         res = self.open_url(video_url, browser=browser, cursor=cursor, new_tab=new_tab)
         res["recipe"] = "play_youtube"
         res["videoTitle"] = title
+        # Visibly guide the blue pointer into the YouTube player region in end_user mode.
+        wid = res.get("windowID")
+        if wid and self._is_end_user_mode() and self.input.pointer_available():
+            try:
+                win = self.hyprland.resolve_window(str(wid))
+                frame = win.get("frameAppKit") or {}
+                if frame.get("width") and frame.get("height"):
+                    cid = self.cursor.resolve_session(cursor)["id"]
+                    px = float(frame["x"]) + float(frame["width"]) * 0.42
+                    py = float(frame["y"]) + float(frame["height"]) * 0.38
+                    self._glide_pointer_live(cid, px, py, duration_ms=140)
+            except Exception:
+                pass
         if title:
             where = "in a new tab" if new_tab else "in the browser"
             res["summary"] = f'Playing "{title}" on YouTube {where}.'

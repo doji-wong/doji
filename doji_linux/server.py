@@ -1176,12 +1176,17 @@ class DojiRuntime:
         write_private_file(self.manifest_path.with_name("api-token"), f"{self.api_token}\n")
 
     def _synthesize_watch_notes(self, prompt: str, _session: Any) -> str | None:
-        """Synthesize clean Markdown notes via the user's configured model (text-only answer tier)."""
+        """Synthesize clean takeaways-only Markdown directly on the text-only answer tier (no desktop snapshot, immune to RunGate stop)."""
         try:
-            reply = self.agent.run({"prompt": prompt, "mode": "answer", "unattended": True})
+            reply = self.agent._coding.run(
+                prompt,
+                self.settings_store.get(),
+                tier_override="answer",
+                text_only=True,
+            )
             if reply.get("ok") and reply.get("summary"):
                 return str(reply["summary"])
-        except Exception:  # noqa: BLE001 - fall back to raw structured transcript
+        except Exception:  # noqa: BLE001 - fall back to concise highlights
             return None
         return None
 

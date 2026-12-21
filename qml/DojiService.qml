@@ -66,6 +66,8 @@ Item {
 
   // Where Doji acts on the screen, in global coordinates; shown by DojiCursorOverlay.
   property bool cursorVisible: false
+  property bool cursorStepping: false
+  property bool cursorDragging: false
   property real cursorX: 0
   property real cursorY: 0
   property bool targetVisible: false
@@ -231,8 +233,12 @@ Item {
       targetVisible = false   // the dog waits there for the next step
     } else if (ev.type === "hide_hand") {
       cursorVisible = false
+      cursorStepping = false
+      cursorDragging = false
     } else if (ev.type === "finish_run") {
       cursorVisible = false
+      cursorStepping = false
+      cursorDragging = false
       if (!pointHeld) stopPointing()
       // Requests sent from here get their answer from their own stream. This is for the rest:
       // automations, other programs and the web page.
@@ -242,10 +248,21 @@ Item {
       if (ev.ok) companion.say(summary)
       else if (runState === "stopped" || ev.cancelled) companion.note(summary)
       else companion.fail(summary)
-    } else if (ev.x !== undefined && ev.x !== null && ev.y !== undefined && ev.y !== null) {
-      // move_to, click, type, scroll, drag
+    } else if (ev.type === "pointer_step" && ev.x !== undefined && ev.x !== null && ev.y !== undefined && ev.y !== null) {
+      cursorStepping = true
+      cursorDragging = !!ev.dragging
       cursorX = Number(ev.x)
       cursorY = Number(ev.y)
+      cursorVisible = true
+      cursorTimer.restart()
+    } else if (ev.x !== undefined && ev.x !== null && ev.y !== undefined && ev.y !== null) {
+      // move_to, click, type, scroll, drag
+      var nx = Number(ev.x), ny = Number(ev.y)
+      cursorStepping = (Math.abs(cursorX - nx) <= 2 && Math.abs(cursorY - ny) <= 2)
+      if (ev.type === "drag") cursorDragging = true
+      else if (ev.type === "click" || ev.type === "scroll" || ev.type === "move_to") cursorDragging = false
+      cursorX = nx
+      cursorY = ny
       cursorVisible = true
       cursorTimer.restart()
       if (ev.type === "click") clicked()
@@ -766,8 +783,13 @@ Item {
 
   Timer {
     id: cursorTimer
-    interval: 1200
-    onTriggered: serviceRoot.cursorVisible = false
+    interval: 2600
+    onTriggered: {
+      if (!serviceRoot.activeRun && !serviceRoot.cursorDragging) {
+        serviceRoot.cursorVisible = false
+        serviceRoot.cursorStepping = false
+      }
+    }
   }
 
   Timer {

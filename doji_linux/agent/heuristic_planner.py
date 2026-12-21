@@ -80,6 +80,15 @@ _VAGUE_MEDIA_QUERIES = frozenset(
         "something",
         "something nice",
         "a video",
+        "the video",
+        "this video",
+        "that video",
+        "first video",
+        "the first video",
+        "second video",
+        "the second video",
+        "next video",
+        "the next video",
         "anything",
     }
 )

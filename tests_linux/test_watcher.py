@@ -30,11 +30,12 @@ from doji_linux.private_mode import PrivateMode
 from doji_linux.run_gate import RunGate
 from doji_linux.watcher import (
     CourseWatcher,
+    _clean_title,
     _frame_diff,
     _image_fingerprint,
     _pcm_rms,
     _split_audio_chunk,
-    find_pipewire_app_node,
+    find_pulse_app_stream,
     ocr_image,
     system_audio_command,
 )
@@ -130,6 +131,8 @@ class TestCourseWatcherAllGaps(unittest.TestCase):
 
     def test_parse_watch_command_variants(self) -> None:
         self.assertEqual(parse_watch_command("watch this course and take notes"), ("start", {}))
+        self.assertEqual(parse_watch_command("watch the youtube video with me and take down notes"), ("start", {}))
+        self.assertEqual(parse_watch_command("take down notes with me"), ("start", {}))
         self.assertEqual(parse_watch_command("take notes of the course i am watching"), ("start", {}))
         self.assertEqual(
             parse_watch_command("watch my screen and take notes save to ~/Notes/rust.md"),
@@ -186,8 +189,11 @@ class TestCourseWatcherAllGaps(unittest.TestCase):
             self.assertIn('fn main() { let s = String::from("hello"); }', synthesized_prompts[0])
             self.assertIn("let s2 = s; // moved", synthesized_prompts[0])
             self.assertIn("Ownership transfers on assignment.", synthesized_prompts[0])
+            self.assertIn("do NOT include a raw or verbatim transcript section", synthesized_prompts[0])
+            self.assertIn("## Key Takeaways", synthesized_prompts[0])
+            self.assertIn("## Notable Slides", synthesized_prompts[0])
 
-        # Fallback markdown also preserves OCR code blocks when no summarizer is configured.
+        # Fallback markdown also preserves OCR code blocks without dumping a ## Transcript section.
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             desktop = _FakeDesktop(tmp, [(10, 10, 10)])
@@ -203,6 +209,9 @@ class TestCourseWatcherAllGaps(unittest.TestCase):
             time.sleep(0.2)
             res = watcher.stop()
             md = Path(res["outputPath"]).read_text(encoding="utf-8")
+            self.assertIn("## Key Takeaways", md)
+            self.assertIn("## Notable Slides", md)
+            self.assertNotIn("## Transcript", md)
             self.assertIn("SELECT * FROM users;", md)
             self.assertIn("```text", md)
 
@@ -261,61 +270,57 @@ class TestCourseWatcherAllGaps(unittest.TestCase):
         self.assertGreater(len(remainder), int(0.8 * bps))
         self.assertLess(len(remainder), int(1.5 * bps))
 
-    # -- Gap 3: App-targeted PipeWire audio & dynamic default-sink fallback -------
+    # -- Gap 3: App-targeted PipeWire/Pulse monitor & Bluetooth-safe dynamic sink -
 
-    def test_gap3_pipewire_app_isolation_and_dynamic_sink_fallback(self) -> None:
+    def test_gap3_pipewire_app_isolation_and_bluetooth_safe_sink_monitor(self) -> None:
         sample_dump = json.dumps(
             [
                 {
-                    "id": 41,
-                    "info": {
-                        "props": {
-                            "media.class": "Stream/Output/Audio",
-                            "application.name": "Spotify",
-                            "application.process.id": "9999",
-                            "application.process.binary": "spotify",
-                        }
+                    "index": 410,
+                    "properties": {
+                        "application.name": "Spotify",
+                        "application.process.id": "9999",
+                        "application.process.binary": "spotify",
                     },
                 },
                 {
-                    "id": 56,
-                    "info": {
-                        "props": {
-                            "media.class": "Stream/Output/Audio",
-                            "application.name": "Microsoft Edge",
-                            "application.process.id": "13095",
-                            "application.process.binary": "msedge",
-                            "application.icon_name": "microsoft-edge",
-                        }
+                    "index": 974,
+                    "properties": {
+                        "application.name": "Microsoft Edge",
+                        "application.process.id": "13095",
+                        "application.process.binary": "msedge",
+                        "application.icon_name": "microsoft-edge",
                     },
                 },
             ]
         )
 
         # Matches by PID directly.
-        self.assertEqual(find_pipewire_app_node({"pid": 13095, "bundleID": "other"}, dump_json=sample_dump), 56)
+        self.assertEqual(find_pulse_app_stream({"pid": 13095, "bundleID": "other"}, dump_json=sample_dump), 974)
         # Matches by app class alias even when PID differs (multi-process browser).
-        self.assertEqual(find_pipewire_app_node({"pid": 11111, "bundleID": "microsoft-edge"}, dump_json=sample_dump), 56)
+        self.assertEqual(find_pulse_app_stream({"pid": 11111, "bundleID": "microsoft-edge"}, dump_json=sample_dump), 974)
         # Does not falsely match Spotify when watching Firefox.
-        self.assertIsNone(find_pipewire_app_node({"pid": 22222, "bundleID": "firefox"}, dump_json=sample_dump))
+        self.assertIsNone(find_pulse_app_stream({"pid": 22222, "bundleID": "firefox"}, dump_json=sample_dump))
 
-        # system_audio_command prefers app-isolated `--target 56` when found, else dynamic default sink.
+        # system_audio_command prefers safe `parec --monitor-stream=<index>` when found (cannot trigger BT HFP).
         with patch("doji_linux.watcher.IS_MAC", False), \
-             patch("doji_linux.watcher.shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("pw-record", "stdbuf") else None), \
-             patch("doji_linux.watcher.find_pipewire_app_node", return_value=56):
+             patch("doji_linux.watcher.shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("parec", "pw-record", "stdbuf") else None), \
+             patch("doji_linux.watcher.find_pulse_app_stream", return_value=974):
             cmd, scope = system_audio_command({"pid": 13095, "bundleID": "microsoft-edge"})
             self.assertEqual(scope, "app")
             assert cmd is not None
-            self.assertIn("--target", cmd)
-            self.assertIn("56", cmd)
+            self.assertEqual(cmd[0], "parec")
+            self.assertIn("--monitor-stream=974", cmd)
 
+        # Fallback uses BOTH `stream.capture.sink = true` AND `stream.monitor = true` so WirePlumber
+        # never switches Bluetooth headsets from A2DP stereo into HFP call audio.
         with patch("doji_linux.watcher.IS_MAC", False), \
-             patch("doji_linux.watcher.shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("pw-record", "stdbuf") else None), \
-             patch("doji_linux.watcher.find_pipewire_app_node", return_value=None):
+             patch("doji_linux.watcher.shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("parec", "pw-record", "stdbuf") else None), \
+             patch("doji_linux.watcher.find_pulse_app_stream", return_value=None):
             cmd, scope = system_audio_command({"pid": 22222, "bundleID": "firefox"})
             self.assertEqual(scope, "system")
             assert cmd is not None
-            self.assertTrue(any("stream.capture.sink = true" in arg for arg in cmd))
+            self.assertTrue(any("stream.capture.sink = true" in arg and "stream.monitor = true" in arg for arg in cmd))
 
     # -- Gap 4: Progress-bar masking, motion debounce, cooldown & frame cap -------
 
@@ -554,6 +559,112 @@ class TestCourseWatcherAllGaps(unittest.TestCase):
         for tool in ("watch_start", "watch_status", "watch_stop"):
             self.assertIn(tool, names)
             self.assertIn(tool, mcp_server.TOOL_TO_PATH)
+
+    def test_takeaways_only_clean_title_fence_unwrap_and_text_only_synthesis(self) -> None:
+        # Strips noisy browser / tab-count / YouTube suffixes and zero-width spaces.
+        self.assertEqual(
+            _clean_title("We gotta talk about T3 Code - YouTube and 5 more pages - Personal 2 - Microsoft\u200b Edge"),
+            "We gotta talk about T3 Code",
+        )
+        self.assertEqual(_clean_title("Rust Ownership Course - YouTube"), "Rust Ownership Course")
+        self.assertEqual(_clean_title("   "), "Course Notes")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            desktop = _FakeDesktop(tmp, [(20, 40, 200)])
+            audio_data = _tone_pcm(1.5, amplitude=4000) + _silence_pcm(0.4)
+            watcher = CourseWatcher(
+                desktop=desktop,
+                transcribe=lambda pcm: "First key takeaway sentence. Verbose filler sentence that should stay out.",
+                ocr=None,
+                audio_stream_factory=lambda: io.BytesIO(audio_data),
+                synthesize=lambda prompt, sess: "```markdown\n# Rust Ownership Course\n\n## Key Takeaways\n\n- **[00:00]** Ownership transfers on assignment.\n```",
+                notes_dir=tmp / "Notes",
+                min_chunk_seconds=1.0,
+                chunk_seconds=1.2,
+                max_chunk_seconds=2.0,
+                slide_interval=0.5,
+            )
+            started = watcher.start()
+            out_file = Path(started["outputPath"])
+            time.sleep(0.35)
+            # Live notes file must NOT dump verbatim transcript lines while watching.
+            live_md = out_file.read_text(encoding="utf-8")
+            self.assertNotIn("Verbose filler sentence", live_md)
+            self.assertNotIn("## Transcript", live_md)
+
+            stopped = watcher.stop()
+            final_md = Path(stopped["outputPath"]).read_text(encoding="utf-8")
+            self.assertTrue(stopped["synthesized"])
+            self.assertFalse(final_md.startswith("```"))
+            self.assertIn("## Key Takeaways", final_md)
+            self.assertNotIn("## Transcript", final_md)
+
+        # Verify CodingAgentPlanner.run(tier_override="answer", text_only=True) skips desktop snapshot & fast engine.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            desktop = _FakeDesktop(tmp, [(20, 40, 200)])
+            desktop.cursor = type(
+                "C",
+                (),
+                {
+                    "begin_run": lambda self, cursor=None: {"id": "c1"},
+                    "finish_run": lambda self, cid, ok=True, summary="", **kw: finished.append(summary),
+                    "failure": lambda self, *a, **kw: None,
+                    "thinking": lambda self, *a, **kw: None,
+                },
+            )()
+            finished: list[str] = []
+            observed = {"n": 0}
+            desktop.observe_desktop = lambda **kw: (observed.__setitem__("n", observed["n"] + 1), {})[1]
+
+            from doji_linux.usage_ledger import UsageLedger
+
+            class _FakeFast:
+                called = False
+
+                def available(self) -> bool:
+                    return True
+
+                def run(self, *a: Any, **kw: Any) -> Any:
+                    self.called = True
+                    raise AssertionError("fast engine must not run when text_only=True")
+
+            fast = _FakeFast()
+            planner = CodingAgentPlanner(
+                desktop=desktop,
+                base_url_provider=lambda: "http://127.0.0.1:4747",
+                fast_engine=fast,
+                usage_ledger=UsageLedger(path=tmp / "usage.json"),
+                watch_context_provider=lambda: "SHOULD_NOT_BE_INJECTED",
+            )
+            captured_prompts: list[str] = []
+
+            def _fake_run_agent(agent_id, binary, agent_prompt, settings, selected_window, cid, steps, warnings, on_delta, profile):
+                full_p, shot = planner.build_context_prompt(agent_prompt, selected_window, settings, include_http_hint=True, tier=profile.tier)
+                captured_prompts.append(full_p)
+                self.assertIsNone(shot)
+                return "# Title\n\n## Key Takeaways\n\n- Clean bullet."
+
+            with patch("doji_linux.agent.coding_agent_planner.has_default_network_route", return_value=True), \
+                 patch("doji_linux.agent.coding_agent_planner.shutil.which", return_value="/usr/bin/agy"), \
+                 patch.object(planner, "_run_agent", side_effect=_fake_run_agent):
+                settings = DojiSettings(codingAgent="agy", screenEngine="fast")
+                res = planner.run(
+                    "Summarize desktop screen and video into key takeaways",
+                    settings,
+                    tier_override="answer",
+                    text_only=True,
+                )
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["tier"], "answer")
+            self.assertFalse(fast.called)
+            self.assertEqual(observed["n"], 0)
+            self.assertEqual(finished, [""])  # never speaks raw Markdown aloud via cursor.finish_run
+            self.assertTrue(captured_prompts)
+            self.assertNotIn("SHOULD_NOT_BE_INJECTED", captured_prompts[0])
+            self.assertNotIn("curl-auth", captured_prompts[0])
 
 
 if __name__ == "__main__":
